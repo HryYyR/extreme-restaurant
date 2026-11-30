@@ -26,6 +26,11 @@ func choice(parent: Node, caption: String) -> bool:
 			return true
 	return false
 
+func has_visible_text(parent: Node, caption: String) -> bool:
+	return parent != null and parent.find_children("*", "Label", true, false).any(
+		func(label): return label.is_visible_in_tree() and caption in label.text
+	)
+
 func click_button(button: Button) -> void:
 	var at = button.get_global_rect().get_center()
 	var move = InputEventMouseMotion.new()
@@ -148,7 +153,14 @@ func run() -> void:
 		if guide.stage == "delivery": saw_carrier = true
 		guard += 1
 	check(saw_carrier and guide.seen.has("delivery") and guide.seen.has("payment"), "实际端菜与首笔收入触发")
-	check(app.modal_kind == "report" and app.modal_layer.find_child("ReportGuide", true, false) != null, "首份日报有阿禾注释")
+	for i in 2: await process_frame
+	var report_note = app.modal_layer.find_child("ReportGuide", true, false)
+	if report_note != null:
+		var tabs = report_note.get_parent().get_parent() as TabContainer
+		tabs.current_tab = tabs.get_tab_idx_from_control(report_note.get_parent())
+		await process_frame
+	check(app.modal_kind == "report" and has_visible_text(report_note, "各得 1 颗闪星"), "首份日报仍可读阿禾手记")
+	await preview("report-guide")
 	var reference = Sim.new()
 	reference.new_run(718)
 	reference.layout = practiced_layout
@@ -169,10 +181,15 @@ func run() -> void:
 	app._close_modal()
 	app.sim.stars = 1
 	app._unlock_land("purchase_annex")
+	check(not guide.seen.has("purchase_limit"), "解锁采购小厅时保留首次打开提示")
 	check(choice(guide.bubble, "查看采购处") and app.modal_kind == "purchase", "解锁后指向真实采购入口")
+	for i in 2: await process_frame
+	var limit_note = app.modal_layer.find_child("GuideNote_purchase_limit", true, false)
+	check(has_visible_text(limit_note, "每天只能买一件") and guide.seen.has("purchase_limit"), "首次打开采购处后限购提示保持可见")
+	await preview("purchase-limit")
 	app._close_modal()
 	app._inspect("facility", "slot")
-	check(app.modal_kind == "purchase" and guide.seen.has("purchase"), "点击柜台直接打开采购，并记录教学")
+	check(app.modal_kind == "purchase" and app.modal_layer.find_child("GuideNote_purchase_limit", true, false) == null, "点击柜台再次打开采购时不重复提示")
 	var offer = {"type":"recipe", "id":"batch_snacks", "price":50, "bought":false}
 	app.sim.shop[0] = offer
 	app._buy(0)
@@ -205,6 +222,8 @@ func run() -> void:
 	check(guide.seen.has("plot_trophy_gallery"), "满足前置条件后提示展廊")
 	app._unlock_land("trophy_gallery")
 	check(guide.stage == "gallery_gift" and app.sim.trophy_shop_unlocked(), "成功解锁展廊才提示独立商店")
+	check(has_visible_text(guide.bubble, "默认可摆 3 个奖杯") and int(app.sim.attributes.relic_slots) == 3, "解锁展廊时提示真实默认容量")
+	await preview("gallery-slots")
 	check(choice(guide.bubble, "查看奖杯盲盒") and app.modal_kind == "trophy_shop" and guide.seen.has("gallery_shop"), "阿禾的提示可打开独立商店")
 	app._close_modal()
 	app._show_plot_confirmation("decor_studio")
@@ -223,11 +242,13 @@ func run() -> void:
 	unload_game()
 	load_game()
 	check(app.guide.seen.has("guest") and app.guide.seen.has("payment") and app.guide.stage != "welcome", "读档保留已学步骤")
+	check(app.guide.seen.has("purchase_limit"), "首次采购提示跨会话保留")
 	app._show_build_page()
 	check(app.guide.seen.has("build_catalog") and app.ui.build_catalog.visible, "第一次打开底部目录时提示建造工具")
 	app._close_build_page()
 	app._show_settings()
 	check(choice(app.modal_layer, "玩法指南") and app.modal_kind == "handbook", "设置可随时查阅玩法指南")
+	check(has_visible_text(app.modal_layer, "每天只买一件") and has_visible_text(app.modal_layer, "默认可摆 3 个奖杯"), "玩法指南可重查限购和展位说明")
 	await preview("handbook")
 	check(choice(app.modal_layer, "返回设置") and app.modal_kind == "settings", "玩法指南返回设置")
 	check(choice(app.modal_layer, "再听阿禾讲一遍") and app.guide.stage == "welcome", "设置从阿禾招手开始重听并保留经营进度")

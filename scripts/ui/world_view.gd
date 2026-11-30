@@ -6,6 +6,7 @@ const Weather = preload("res://scripts/visuals/restaurant_weather.gd")
 const Grid = preload("res://scripts/core/layout.gd")
 const Decor = preload("res://scripts/core/decoration_effects.gd")
 const DecorArt = preload("res://scripts/visuals/decoration_art.gd")
+const CourtyardArt = preload("res://scripts/visuals/courtyard_art.gd")
 const TrophyArt = preload("res://scripts/visuals/trophy_art.gd")
 const GuestChatter = preload("res://scripts/ui/guest_chatter.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
@@ -264,7 +265,7 @@ func _rebuild_room_lighting() -> void:
 		var first = -1
 		for x in range(int(l.width) + 1):
 			var cell = Vector2i(x, y)
-			var solid = x < int(l.width) and (walls.has(cell) or (Grid.structural_blocked(l, cell) and Grid.locked_plot_at(l, cell).is_empty()))
+			var solid = x < int(l.width) and Grid.has_floor(l, cell) and (walls.has(cell) or (Grid.structural_blocked(l, cell) and Grid.locked_plot_at(l, cell).is_empty()))
 			if solid and first < 0: first = x
 			if not solid and first >= 0:
 				var length = float(x - first)
@@ -285,15 +286,22 @@ func _rebuild_room_lighting() -> void:
 
 func _place_ceiling_lights(l: Dictionary, walls: Dictionary) -> void:
 	lamp_positions.assign([Grid.vec(l.entrance) + Vector2(.28, -.4)])
-	var inner_size = Vector2(l.width - 2, l.height - 2)
-	var columns = maxi(1, ceili(inner_size.x / 7.0))
-	var rows = maxi(1, ceili(inner_size.y / 6.0))
-	var spacing = inner_size / Vector2(columns, rows)
-	for row in range(rows):
-		for column in range(columns):
-			var cell = Vector2i(Vector2.ONE + (Vector2(column, row) + Vector2(.5, .5)) * spacing)
-			if Grid.structural_blocked(l, cell) or walls.has(cell): continue
-			lamp_positions.append(Vector2(cell) + Vector2(0, -.41))
+	var configured = l.get("ceiling_lights", [])
+	if configured.is_empty():
+		var inner_size = Vector2(l.width - 2, l.height - 2)
+		var columns = maxi(1, ceili(inner_size.x / 7.0))
+		var rows = maxi(1, ceili(inner_size.y / 6.0))
+		var spacing = inner_size / Vector2(columns, rows)
+		for row in range(rows):
+			for column in range(columns):
+				var cell = Vector2i(Vector2.ONE + (Vector2(column, row) + Vector2(.5, .5)) * spacing)
+				if Grid.structural_blocked(l, cell) or walls.has(cell): continue
+				lamp_positions.append(Vector2(cell) + Vector2(0, -.41))
+	else:
+		for position in configured:
+			var cell = Vector2i(Grid.vec(position))
+			if not Grid.structural_blocked(l, cell) and not walls.has(cell):
+				lamp_positions.append(Vector2(cell) + Vector2(0, -.41))
 
 	while lamps.size() < lamp_positions.size():
 		var lamp := PointLight2D.new()
@@ -577,6 +585,8 @@ func _sync_plot_buttons() -> void:
 		if not plot_buttons.has(id): plot_buttons[id] = _make_plot_button(id)
 		var marker = plot_buttons[id]
 		var button: Button = marker.button
+		var free_opening = int(plot.star_cost) == 0
+		button.size.x = 96 if free_opening else 72
 		var bounds = plot.bounds
 		var center = Vector2((float(bounds.left) + float(bounds.right)) * 0.5, (float(bounds.top) + float(bounds.bottom)) * 0.5)
 		button.position = screen_point(center) - button.size * 0.5
@@ -588,8 +598,10 @@ func _sync_plot_buttons() -> void:
 		if not button.visible: continue
 		var status = sim.land_plot_status(id) if current else {}
 		var ready = bool(status.get("ok", false))
-		marker.cost.text = str(int(plot.star_cost))
-		button.tooltip_text = "%s · %d 闪星" % [plot.name, int(plot.star_cost)] if interactive else ""
+		marker.star.visible = not free_opening
+		marker.cost.text = "第 %d 天" % int(plot.unlock_day) if free_opening else str(int(plot.star_cost))
+		var detail = "第 %d 天开放" % int(plot.unlock_day) if free_opening else "%d 闪星" % int(plot.star_cost)
+		button.tooltip_text = "%s · %s" % [plot.name, detail] if interactive else ""
 		if interactive and not ready:
 			button.tooltip_text += "\n" + str(status.error)
 		var state = 2 if ready else (1 if current else 0)
@@ -1011,6 +1023,8 @@ func _sync_actors() -> void:
 func _paint_street() -> void:
 	street_canvas.draw_set_transform(-street_draw_bounds.position)
 	street.paint_scenery(street_canvas, maxf(0.0, scene_light_band / 8.0))
+	if sim != null and sim.layout.has("courtyard"):
+		CourtyardArt.paint_garden(street_canvas, Rect2(Grid.bounds_rect(sim.layout.courtyard)))
 
 func _paint_street_activity() -> void:
 	if sim == null: return
@@ -1028,17 +1042,21 @@ func _paint_floor() -> void:
 	var kitchen = Grid.kitchen_bounds(l)
 	var next_plot = str(sim.next_land_plot().get("id", "")) if sim.phase == "NIGHT" else ""
 	var blueprint_tint = street_canvas.self_modulate / self_modulate
+	var dining_a = Color("c9a47f") if l.has("courtyard") else Color("e1bf94")
+	var dining_b = Color("e7c7a0") if l.has("courtyard") else Color("efd5ac")
 	for y in range(int(l.height)):
 		for x in range(int(l.width)):
-			var rect = Rect2(origin + Vector2(x, y) * unit, Vector2.ONE * unit)
-			var base_color = Color("e1bf94").lerp(Color("efd5ac"), float((x * 5 + y * 3) % 7) / 7.0)
+			var cell = Vector2i(x, y)
+			if not Grid.has_floor(l, cell): continue
+			var rect = Rect2(origin + Vector2(cell) * unit, Vector2.ONE * unit)
+			var base_color = dining_a.lerp(dining_b, float((x * 5 + y * 3) % 7) / 7.0)
 			if x >= int(kitchen.left) and x <= int(kitchen.right) and y >= int(kitchen.top) and y <= int(kitchen.bottom):
 				base_color = Color("bcd7c9") if (x+y)%2==0 else Color("c4dfd2")
 			elif x > int(kitchen.right) and y >= 1 and y <= int(kitchen.bottom):
 				base_color = Color("cadabb") if (x+y)%2==0 else Color("bfd2b8")
-			var locked = Grid.locked_plot_at(l,Vector2i(x,y))
-			var wall = Grid.structural_blocked(l,Vector2i(x,y))
-			var inner_wall = wall and locked.is_empty() and x>0 and y>0 and x<int(l.width)-1 and y<int(l.height)-1
+			var locked = Grid.locked_plot_at(l, cell)
+			var wall = Grid.structural_blocked(l, cell)
+			var inner_wall = wall and locked.is_empty() and not Grid.outer_wall(l, cell)
 			if not locked.is_empty():
 				var blueprint = Color("5b7681") if str(locked.id) == next_plot else Color("62696b")
 				base_color = (blueprint if y % 2 == 0 else blueprint.lightened(.025)) * blueprint_tint
@@ -1075,10 +1093,14 @@ func _paint_floor() -> void:
 						var p = rect.get_center()
 						var d = unit * .09
 						floor_canvas.draw_colored_polygon(PackedVector2Array([p+Vector2(-d,0),p+Vector2(0,-d),p+Vector2(d,0),p+Vector2(0,d)]),Color("66a598",.39))
-			if not wall and y==int(kitchen.bottom)+1 and x in [5,10]:
+			if not l.has("courtyard") and not wall and y==int(kitchen.bottom)+1 and x in [5,10]:
 				floor_canvas.draw_rect(Rect2(rect.position+Vector2(3,unit*.42),Vector2(unit-6,unit*.18)),Color("748e77"))
 			elif (editing or placing_wall) and not wall:
 				floor_canvas.draw_rect(rect,Color(0.45,0.4,0.3,0.2),false,1)
+	for rug in l.get("room_rugs", []):
+		if rug.has("plot") and rug.plot not in l.unlocked_plots: continue
+		var area = Grid.bounds_rect(rug.bounds)
+		CourtyardArt.paint_rug(floor_canvas, Rect2(Vector2(area.position) * unit, Vector2(area.size) * unit), Color(rug.color), unit)
 
 func _draw() -> void:
 	if sim == null or font == null: return
@@ -1097,6 +1119,11 @@ func _draw() -> void:
 	draw_rect(Rect2(origin + Vector2(kitchen.left,kitchen.top) * unit, Vector2(int(kitchen.right)-int(kitchen.left)+1,int(kitchen.bottom)-int(kitchen.top)+1) * unit), Color(0.24,0.36,0.27,0.24), false, 2)
 	for f in l.facilities:
 		if Grid.placed(f) and (not drag_active or f.id != pressed_entity): _draw_facility(f)
+	_draw_room_signs(l)
+	if not selected_id.is_empty() and not editing and not drag_active and not placing_wall:
+		var selection = Grid.find(l, selected_id)
+		if selection.get("type") == "decoration" and Grid.placed(selection):
+			_draw_decoration_range(selection, origin, unit, false)
 	var moving_staff = selected_id.begins_with("preview_")
 	if sim.phase == "NIGHT" and moving_staff and actors.has(selected_id):
 		draw_circle(actors[selected_id].position, unit * .37, Color("ffe19a"), false, 2.0, true)
@@ -1148,7 +1175,7 @@ func _draw_drop_preview(f: Dictionary, moving_staff: bool, origin: Vector2, unit
 		ghost.pos = [placement.x, placement.y]
 		if f.type == "decoration":
 			if decor_preview_turns >= 0: ghost.rotation = decor_preview_turns
-			_draw_decoration_preview(ghost, origin, unit)
+			_draw_decoration_range(ghost, origin, unit, true)
 			return
 		area = Grid.footprint(ghost)
 		var hit = Grid.facility_at(sim.layout, hovered)
@@ -1167,14 +1194,14 @@ func _draw_drop_preview(f: Dictionary, moving_staff: bool, origin: Vector2, unit
 	draw_rect(bounds, tint)
 	draw_rect(bounds, Color(tint, .9), false, 2)
 
-func _draw_decoration_preview(ghost: Dictionary, origin: Vector2, unit: float) -> void:
-	var definition = sim.decoration_defs[ghost.decoration_id]
-	var key = [ghost.id, ghost.pos, ghost.rotation, sim.revision]
+func _draw_decoration_range(fixture: Dictionary, origin: Vector2, unit: float, preview: bool) -> void:
+	var definition = sim.decoration_defs[fixture.decoration_id]
+	var key = [fixture.id, fixture.pos, Grid.rotation(fixture), sim.revision, preview]
 	if key != decor_preview_key:
 		decor_preview_key = key
-		var cells = Decor.coverage(ghost, definition, sim.layout)
+		var cells = Decor.coverage(fixture, definition, sim.layout)
 		var affected = sim.layout.facilities.filter(func(f): return Grid.placed(f) and Decor.affects(f, definition, cells))
-		decor_preview = {"cells": cells, "affected": affected, "valid": sim.decoration_can_place(ghost)}
+		decor_preview = {"cells": cells, "affected": affected, "valid": not preview or sim.decoration_can_place(fixture)}
 	var tint = Color("f5df87") if decor_preview.valid else Color("ef9577")
 	for cell in decor_preview.cells:
 		var area = Rect2(origin + Vector2(cell) * unit, Vector2.ONE * unit)
@@ -1192,12 +1219,21 @@ func _draw_decoration_preview(ghost: Dictionary, origin: Vector2, unit: float) -
 			draw_rect(rect, Color("2b3330"), false, 6)
 			draw_rect(rect, tint, false, 3)
 		if definition.effect == "waiter_speed":
-			for cell in preview_positions.get("waiter", []):
-				if decor_preview.cells.has(cell):
-					draw_circle(screen_point(Vector2(cell)), unit * .43, tint, false, 3, true)
-	_draw_facility(ghost)
-	var occupation = Grid.footprint(ghost)
+			_draw_covered_waiters(decor_preview.cells, tint, unit)
+	if preview: _draw_facility(fixture)
+	var occupation = Grid.footprint(fixture)
 	draw_rect(Rect2(origin + Vector2(occupation.position) * unit, Vector2(occupation.size) * unit), tint, false, 2)
+
+func _draw_covered_waiters(cells: Dictionary, tint: Color, unit: float) -> void:
+	if sim.phase == "DAY":
+		for worker in sim.staff:
+			if worker.role != "waiter" or not cells.has(Vector2i(worker.pos.round())): continue
+			var position_on_map = actor_cells.get("s_%d" % worker.id, worker.pos)
+			draw_circle(screen_point(position_on_map), unit * .43, tint, false, 3, true)
+	else:
+		for cell in preview_positions.get("waiter", []):
+			if cells.has(cell):
+				draw_circle(screen_point(Vector2(cell)), unit * .43, tint, false, 3, true)
 
 func _draw_wall_preview(origin: Vector2, unit: float) -> void:
 	var stroke = _wall_row_to(hovered)
@@ -1307,6 +1343,15 @@ func _draw_locked_plots(origin: Vector2, unit: float, l: Dictionary, next_plot: 
 					for dx in [-.13, .13]:
 						draw_circle(center + Vector2(unit * dx, 0), unit * .058, ghost)
 
+func _draw_room_signs(layout: Dictionary) -> void:
+	for sign in layout.get("room_signs", []):
+		if sign.has("plot") and sign.plot not in layout.unlocked_plots: continue
+		var point = screen_point(Grid.vec(sign.pos))
+		var width = font.get_string_size(sign.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var base = point - Vector2(width * .5, 0)
+		draw_rect(Rect2(base - Vector2(5, 13), Vector2(width + 10, 18)), Color("273b36", .92))
+		draw_string(font, base, sign.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("f1dfba"))
+
 func _draw_frontage(origin: Vector2, unit: float, l: Dictionary) -> void:
 	var door_y = float(l.entrance[1])
 	var entrance = origin + Vector2(0,door_y)*unit
@@ -1317,6 +1362,7 @@ func _draw_frontage(origin: Vector2, unit: float, l: Dictionary) -> void:
 	draw_rect(Rect2(entrance+Vector2(-unit*.19,0),Vector2(unit*.12,unit*2.0)),Color("495f50"))
 	for stripe in range(7):
 		var awning = Color("aa654c") if stripe % 2 == 0 else Color("e1c89d")
+		if l.has("courtyard"): awning = Color("714354") if stripe % 2 == 0 else Color("9b5960")
 		draw_rect(Rect2(entrance + Vector2((-0.29 + stripe * 0.22) * unit, -0.28 * unit), Vector2(unit * 0.22, unit * 0.32)), awning)
 	for yy in [0.14,1.14]:
 		draw_rect(Rect2(entrance+Vector2(unit*.04,unit*yy),Vector2(unit*.84,unit*.62)),Color("7aa3a0",.25))

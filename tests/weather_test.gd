@@ -18,18 +18,19 @@ func check(condition: bool, description: String) -> void:
 		push_error(description)
 
 func _check_calendar() -> void:
-	for chapter in ["street_corner", "market_lane"]:
+	for chapter in ["street_corner", "courtyard_dinner"]:
 		var data = Catalog.load_all(chapter)
 		check(data.errors.is_empty(), "两章均可验证天气配置")
 		var sim = Sim.new(data)
 		for date in [10, 11, 12, 13, 15, 16, 20, 21, 22]:
 			var expected = "clear"
-			if date in [11, 12]: expected = "rain"
-			if date >= 16 and date <= 21: expected = "thunderstorm"
+			if chapter == "street_corner":
+				if date in [11, 12]: expected = "rain"
+				if date >= 16 and date <= 21: expected = "thunderstorm"
 			check(sim.weather_for(date).id == expected, "事件天气覆盖正确日期")
 		sim.chapter.weather.calendar = [{"day": 4, "duration_days": 2, "weather": "thunderstorm"}, {"day": 10, "duration_days": 3, "weather": "clear"}]
 		check(sim.weather_for(4).id == "thunderstorm" and sim.weather_for(5).id == "thunderstorm" and sim.weather_for(6).id == "clear", "仅配置天气日历也能安排连续降雨")
-		check(sim.weather_for(11).id == "rain", "事件天气优先于普通天气日历")
+		check(sim.weather_for(11).id == ("rain" if chapter == "street_corner" else "clear"), "事件优先于天气日历，两章各自生效")
 		data.chapter.weather.calendar[0].weather = "unknown"
 		check(not Catalog.validate(data).is_empty(), "无效天气引用能被发现")
 

@@ -16,7 +16,7 @@ const EFFECTS = {
 	"guest_speed": ["客人移动速度", "percent", 1.0],
 	"order_patience": ["客人等点单的耐心", "percent", 1.0],
 	"choose_reduction": ["客人选菜时间", "reduction", .75],
-	"service_reduction": ["服务员点单和交单用时", "reduction", .75],
+	"service_reduction": ["员工操作用时", "reduction", .75],
 	"waiter_orders": ["服务员一次可交单数", "count", 5],
 	"waiter_food": ["服务员一次可取餐数", "count", 5],
 	"chef_carry": ["厨师一次可搬运份数", "count", 10],
@@ -36,15 +36,17 @@ static func grade_color(grade: int) -> Color:
 	return Color(COLORS[clampi(grade, 1, COLORS.size()) - 1])
 
 static func description(item: Dictionary) -> String:
-	var effect = EFFECTS[item.effect_type]
-	var value = float(item.effect_value)
+	return effect_description(str(item.effect_type), float(item.effect_value), float(item.get("chance", 0.0)))
+
+static func effect_description(key: String, value: float, chance: float = 0.0) -> String:
+	var effect = EFFECTS[key]
 	match str(effect[1]):
 		"count": return "%s +%d" % [effect[0], int(value)]
 		"percent": return "%s +%d%%" % [effect[0], roundi(value * 100.0)]
 		"reduction": return "%s缩短 %d%%" % [effect[0], roundi(value * 100.0)]
 		"points": return "%s +%d 个百分点" % [effect[0], roundi(value * 100.0)]
-		"batch": return "每锅有 %d%% 概率产出至少 %d 份" % [roundi(float(item.chance) * 100.0), int(value)]
-		"quality_roll": return "每锅有 %d%% 概率额外提高 %d 个百分点品质" % [roundi(float(item.chance) * 100.0), roundi(value * 100.0)]
+		"batch": return "每锅 %d%% 概率增产至 %d 份" % [roundi(chance * 100.0), int(value)]
+		"quality_roll": return "每锅 %d%% 概率品质再 +%d 个百分点" % [roundi(chance * 100.0), roundi(value * 100.0)]
 	return ""
 
 static func price(config: Dictionary, today: int) -> int:

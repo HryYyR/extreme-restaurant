@@ -6,7 +6,7 @@ const SECTIONS = {
 	"cashier_front": "coins", "cashier": "reputation", "trophy_shop": "trophy",
 	"trophy_bag": "trophy", "decor_shop": "star_outline", "purchase": "coins", "buy": "recipe", "menu": "recipe",
 	"collection": "recipe", "settings": "settings", "key_settings": "keys", "handbook": "recipe", "report": "income", "report_history": "history",
-	"plot_unlock": "expand", "major_event": "alert", "restart": "door", "restore_error": "lock", "config_error": "alert",
+	"reservations": "clock", "plot_unlock": "expand", "major_event": "alert", "restart": "door", "restore_error": "lock", "config_error": "alert",
 }
 
 var panel := PanelContainer.new()

@@ -127,12 +127,25 @@ static func kitchen_bounds(layout: Dictionary) -> Dictionary:
 				break
 	return bounds
 
+static func bounds_rect(bounds: Dictionary) -> Rect2i:
+	var start = Vector2i(int(bounds.left), int(bounds.top))
+	var end = Vector2i(int(bounds.right), int(bounds.bottom))
+	return Rect2i(start, end - start + Vector2i.ONE)
+
+static func has_floor(layout: Dictionary, cell: Vector2i) -> bool:
+	if cell.x < 0 or cell.y < 0 or cell.x >= int(layout.width) or cell.y >= int(layout.height): return false
+	var regions = layout.get("floor_regions", [])
+	if regions.is_empty(): return true
+	return regions.any(func(bounds): return bounds_rect(bounds).has_point(cell))
+
+static func outer_wall(layout: Dictionary, cell: Vector2i) -> bool:
+	if cell.x == 0 or cell.x == int(layout.width) - 1 or cell.y == 0 or cell.y == int(layout.height) - 1: return true
+	return layout.has("floor_regions") and DIRECTIONS.any(func(side): return not has_floor(layout, cell + side))
+
 static func structural_blocked(layout: Dictionary, cell: Vector2i) -> bool:
-	var width = int(layout.width)
-	var height = int(layout.height)
-	if cell.x < 0 or cell.y < 0 or cell.x >= width or cell.y >= height: return true
+	if not has_floor(layout, cell): return true
 	if cell == Vector2i(vec(layout.entrance)) or cell == Vector2i(vec(layout.exit)): return false
-	if cell.x == 0 or cell.x == width - 1 or cell.y == 0 or cell.y == height - 1: return true
+	if outer_wall(layout, cell): return true
 	for wall in layout.get("wall_cells", []):
 		if Vector2i(vec(wall)) == cell: return true
 	return not locked_plot_at(layout,cell).is_empty()
@@ -200,6 +213,15 @@ static func solid_cells(layout: Dictionary) -> Dictionary:
 			for cell in footprint_cells(f): solid[cell] = true
 	return solid
 
+static func guest_solid_cells(layout: Dictionary, solid: Dictionary) -> Dictionary:
+	var guest_solid = solid.duplicate()
+	for bounds in layout.get("staff_only_regions", []):
+		var area = bounds_rect(bounds)
+		for y in range(area.position.y, area.end.y):
+			for x in range(area.position.x, area.end.x):
+				guest_solid[Vector2i(x, y)] = true
+	return guest_solid
+
 static func walkable_region(layout: Dictionary, obstacles: Dictionary = {}) -> Dictionary:
 	var solid = obstacles if not obstacles.is_empty() else solid_cells(layout)
 	var entrance = Vector2i(vec(layout.entrance))
@@ -261,7 +283,11 @@ static func errors(layout: Dictionary, obstacles: Dictionary = {}) -> Array:
 	var cells = {}
 	var chair_sizes = {}
 	var ids = {}
-	var accessible = walkable_region(layout, obstacles)
+	var solid = solid_cells(layout) if obstacles.is_empty() else obstacles
+	var accessible = walkable_region(layout, solid)
+	var guest_accessible = accessible
+	if not layout.get("staff_only_regions", []).is_empty():
+		guest_accessible = walkable_region(layout, guest_solid_cells(layout, solid))
 	for f in layout.facilities:
 		if ids.has(f.id): result.append("设施 ID 重复")
 		ids[f.id] = true
@@ -280,12 +306,15 @@ static func errors(layout: Dictionary, obstacles: Dictionary = {}) -> Array:
 			if structural_blocked(layout,cell): result.append(f.name + " 放在不可用的墙体或边界")
 		if not interaction_accessible(f, accessible): result.append(f.name + " 的交互位置不可达")
 		if f.type == "table":
+			if not interaction_accessible(f, guest_accessible): result.append(f.name + " 的顾客通道不可达")
 			for cell in interaction_cells(f):
 				var prior_size = int(chair_sizes.get(cell, 0))
 				if prior_size > 0 and (prior_size > 1 or int(capacity) > 1): result.append(f.name + " 的座位与其他餐桌重叠")
 				chair_sizes[cell] = maxi(prior_size, int(capacity))
 	for key in ["waiter_spawn","chef_spawn","exit"]:
 		if not accessible.has(Vector2i(vec(layout[key]))): result.append("出生点 / 出口被阻挡：" + key)
+	if not guest_accessible.has(Vector2i(vec(layout.exit))) and accessible.has(Vector2i(vec(layout.exit))):
+		result.append("顾客无法沿公共通道抵达出口")
 	var starts = {Vector2i(vec(layout.entrance)): true, Vector2i(vec(layout.exit)): true}
 	for key in ["waiter_starts","chef_starts"]:
 		for position in layout.get(key,[]):

@@ -180,6 +180,11 @@ static func _make_frames(kind: String) -> SpriteFrames:
 	var frames = SpriteFrames.new()
 	frames.remove_animation("default")
 	var clothes = {"chef": "70866c", "waiter": "c47750", "normal": "5d88a1", "commuter": "526887", "student": "6e9a86", "shopkeeper": "9471a4", "market_visitor": "c78262", "blogger": "b07798", "big_eater": "b79056", "freeloader": "768476", "elder": "737e9b", "thug": "825568"}
+	clothes.merge({
+		"courtyard_guest": "687f84", "courtyard_theater": "625a87", "courtyard_anniversary": "ac697d",
+		"courtyard_business": "414c6a", "courtyard_connoisseur": "748653",
+		"courtyard_host": "955166", "courtyard_writer": "536c83"
+	})
 	var shirt = Color(clothes.get(kind, "5d88a1"))
 	var actions = ["idle", "walk", "cook", "order", "carry", "eat"]
 	if kind == "waiter": actions.append("wave")

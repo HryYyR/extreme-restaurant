@@ -11,10 +11,13 @@ const Rules = preload("res://scripts/core/rules.gd")
 const Trophies = preload("res://scripts/core/trophies.gd")
 const Decor = preload("res://scripts/core/decoration_effects.gd")
 const ReportStats = preload("res://scripts/core/report_stats.gd")
+const ReservationBook = preload("res://scripts/core/reservation_book.gd")
 const UPGRADE_ORDER = ["tables", "waiters", "chefs", "menu_slots", "relic_slots", "queue_capacity"]
 const PARTY_SIZES = [1, 2, 4]
+const SERVICE_CAPACITY_KEYS = {"chef_carry": "chef_carry_capacity", "stove_space": "stove_capacity", "pass_space": "pass_capacity", "waiter_food": "waiter_food_capacity"}
 
 var catalog: Dictionary
+var reservations: ReservationBook
 var chapter: Dictionary
 var recipes: Dictionary
 var buff_defs: Dictionary
@@ -52,6 +55,7 @@ var major_event_views: Array = []
 var night_spend = 0
 var tick = 0
 var paused = false
+var clock_anchors: Array[Vector2i] = []
 var day_ticks = 2400
 var midnight_ticks = 3000
 var tick_ms = 50
@@ -74,6 +78,7 @@ var tables_by_size: Dictionary = {}
 var table_slots: Dictionary = {}
 var navigation: Dictionary = {}
 var service_routes = ServiceRoutes.new()
+var guest_routes = service_routes
 var idle_walk_rng: RandomNumberGenerator
 var idle_walk_aisles := {}
 var idle_walk_stops := {}
@@ -94,6 +99,7 @@ func _init(data: Dictionary = {}) -> void:
 	catalog = Catalog.load_all() if data.is_empty() else data
 	if not catalog.errors.is_empty(): return
 	chapter = catalog.chapter
+	reservations = ReservationBook.new(chapter)
 	recipes = catalog.recipes
 	buff_defs = catalog.buffs
 	guest_defs = catalog.guests
@@ -102,6 +108,11 @@ func _init(data: Dictionary = {}) -> void:
 	tick_ms = int(chapter.simulation_tick_ms)
 	day_ticks = Rules.ticks(float(chapter.day_duration_seconds), tick_ms)
 	midnight_ticks = day_ticks + Rules.ticks(float(chapter.day_duration_seconds) / 4.0, tick_ms)
+	clock_anchors.append(Vector2i(540, 0))
+	for slot in reservations.slots():
+		clock_anchors.append(Vector2i(int(slot.minute), roundi(day_ticks * float(slot.shift_progress))))
+	clock_anchors.append(Vector2i(1260, day_ticks))
+	clock_anchors.append(Vector2i(1440, midnight_ticks))
 	new_run()
 
 func new_run(new_seed: int = 123456) -> void:
@@ -125,6 +136,8 @@ func new_run(new_seed: int = 123456) -> void:
 	layout = chapter.initial_layout.duplicate(true)
 	layout.plots = chapter.land_plots.duplicate(true)
 	layout.unlocked_plots = []
+	reservations.load_state({})
+	reservations.story.open_day(day)
 	buff_states = {}
 	buff_bag = []
 	reports = []
@@ -148,6 +161,7 @@ func new_run(new_seed: int = 123456) -> void:
 	qualities = {}
 	shop_rng.seed = abs(hash("%d/shop" % seed_value))
 	trophy_rng.seed = abs(hash("%d/trophy" % seed_value))
+	_open_scheduled_plots()
 	_refresh_shop()
 	revision += 1
 
@@ -181,6 +195,8 @@ func events_for(for_day: int = -1) -> Array:
 func weather_for(for_day := -1) -> Dictionary:
 	var date = int(day) if for_day < 0 else int(for_day)
 	var weather = chapter.weather
+	if date > 0 and date == reservations.story.storm_day():
+		return {"id": "thunderstorm", "preset": weather.presets.thunderstorm}
 	var id = str(weather.default)
 	for entry in weather.calendar:
 		var first = int(entry.day)
@@ -289,6 +305,15 @@ func unlock_land_plot(id: String) -> Dictionary:
 		if relic_id not in owned_relics: owned_relics.append(relic_id)
 	revision += 1
 	return {"ok":true,"plot":id}
+
+func _open_scheduled_plots() -> Array[String]:
+	var opened: Array[String] = []
+	var plot = next_land_plot()
+	while not plot.is_empty() and int(plot.star_cost) == 0 and int(plot.unlock_day) <= day:
+		if not unlock_land_plot(str(plot.id)).ok: break
+		opened.append(str(plot.name))
+		plot = next_land_plot()
+	return opened
 
 func upgrade_gate(key: String) -> Dictionary:
 	var gate = chapter.upgrade_unlocks[key]
@@ -619,8 +644,11 @@ func store_facility(id: String) -> Dictionary:
 
 func opening_errors() -> Array:
 	var errors = Grid.errors(layout)
+	errors.append_array(reservations.opening_errors(self))
 	if menu.is_empty() or menu.size() > int(attributes.menu_slots):
 		errors.append("至少上架一道菜，且不能超出菜单容量")
+	if reservations.enabled() and not menu.any(func(id): return not is_dessert(id)):
+		errors.append("至少上架一道主菜")
 	if Grid.facilities(layout, "table").is_empty():
 		errors.append("至少放置一张餐桌")
 	if Grid.facilities(layout, "stove").size() < int(attributes.chefs):
@@ -631,10 +659,23 @@ func opening_errors() -> Array:
 		var cell = Vector2i(Grid.vec(relic.pos))
 		var zone = chapter.trophy_zone
 		if cell.x < int(zone.left) or cell.x > int(zone.right) or cell.y < int(zone.top) or cell.y > int(zone.bottom):
-			errors.append("奖杯超出右上展示区")
+			errors.append("奖杯超出展示区")
 	if Grid.facilities(layout, "pass").size() != 1 or Grid.facilities(layout, "order").size() != 1:
 		errors.append("需要一个订单口与一个出餐口")
 	return errors
+
+func is_dessert(id: String) -> bool:
+	return recipes[id].get("course", "main") == "dessert"
+
+func menu_slot_issue(slot: int, replacement := "") -> String:
+	if not reservations.enabled() or slot < 0 or slot >= menu.size(): return ""
+	var current = str(menu[slot])
+	var issue = reservations.lock_issue(current, str(recipes[current].name))
+	if not issue.is_empty(): return issue
+	if replacement.is_empty() or is_dessert(replacement):
+		if not menu.any(func(id): return id != current and not is_dessert(id)):
+			return "至少保留一道主菜"
+	return ""
 
 func change_menu(slot: int, recipe_id: String) -> Dictionary:
 	if phase != "NIGHT" or recipe_id not in owned_recipes:
@@ -643,6 +684,8 @@ func change_menu(slot: int, recipe_id: String) -> Dictionary:
 		return {"ok": false, "error": "这道菜已上架"}
 	if slot < 0 or slot > menu.size() or slot >= int(attributes.menu_slots):
 		return {"ok": false, "error": "无可用菜单槽位"}
+	var issue = menu_slot_issue(slot, recipe_id)
+	if not issue.is_empty(): return {"ok": false, "error": issue}
 	if slot == menu.size():
 		menu.append(recipe_id)
 	else:
@@ -653,6 +696,8 @@ func change_menu(slot: int, recipe_id: String) -> Dictionary:
 func remove_menu(slot: int) -> Dictionary:
 	if phase != "NIGHT" or menu.size() <= 1 or slot < 0 or slot >= menu.size():
 		return {"ok": false, "error": "至少保留一道上架菜"}
+	var issue = menu_slot_issue(slot)
+	if not issue.is_empty(): return {"ok": false, "error": issue}
 	menu.remove_at(slot)
 	revision += 1
 	return {"ok": true}
@@ -667,7 +712,8 @@ func _refresh_shop() -> void:
 	if available_recipes.is_empty():
 		shop.append({"type": "empty", "id": "", "price": 0, "bought": false})
 	else:
-		var id = available_recipes[shop_rng.randi_range(0, available_recipes.size() - 1)]
+		var featured = available_recipes.find_custom(func(id): return int(recipes[id].get("featured_day", -1)) == day)
+		var id = available_recipes[featured] if featured >= 0 else available_recipes[shop_rng.randi_range(0, available_recipes.size() - 1)]
 		shop.append({"type": "recipe", "id": id, "price": int(recipes[id].unlock_cost), "bought": false})
 	var selected = []
 	for index in range(2):
@@ -753,21 +799,24 @@ func purchase_offer_status(index: int) -> Dictionary:
 		return {"ok": false, "error": "该增益已达层数上限"}
 	return {"ok": true}
 
-func buy_offer(index: int, replacement: int = -1) -> Dictionary:
+func buy_offer(index: int, replacement: int = -1, collection_only := false) -> Dictionary:
 	var status = purchase_offer_status(index)
 	if not status.ok: return status
 	var offer = shop[index]
 	if offer.type == "recipe":
-		if menu.size() >= int(attributes.menu_slots) and replacement < 0:
-			return {"ok": false, "needs_replacement": true, "error": "选择要替换的菜品，确认后才扣款"}
-		if replacement >= menu.size():
-			return {"ok": false, "error": "替换槽位无效"}
+		if not collection_only:
+			if menu.size() >= int(attributes.menu_slots) and replacement < 0:
+				return {"ok": false, "needs_replacement": true, "error": "选择要替换的菜品，确认后才扣款"}
+			if replacement >= menu.size():
+				return {"ok": false, "error": "替换槽位无效"}
+			if menu.size() >= int(attributes.menu_slots):
+				var issue = menu_slot_issue(replacement, str(offer.id))
+				if not issue.is_empty(): return {"ok": false, "error": issue}
+				menu[replacement] = offer.id
+			else:
+				menu.append(offer.id)
 		gold -= int(offer.price)
 		owned_recipes.append(offer.id)
-		if menu.size() < int(attributes.menu_slots):
-			menu.append(offer.id)
-		else:
-			menu[replacement] = offer.id
 	else:
 		var result = grant_buff(offer.id, int(buff_defs[offer.id].duration_days))
 		if not result.ok:
@@ -824,11 +873,17 @@ func _decorated_quality(quality: float, bonus: float) -> float:
 func meal_price(recipe_id: String, quality: float, pricing: Dictionary, guest: Dictionary = {}, table := "") -> int:
 	var price_quality = quality
 	if quality > 1.0:
-		price_quality = 1.0 + (quality - 1.0) * float(chapter.quality_rules.price_bonus_scale)
+		price_quality = 1.0
+		if quality >= float(chapter.quality_rules.get("premium_threshold", 1.0)):
+			price_quality += (quality - 1.0) * float(chapter.quality_rules.price_bonus_scale)
 	var multiplier = float(chapter.common_guest_template.payment_multiplier) * float(guest.get("type_payment_multiplier", 1.0))
 	var base = int(recipes[recipe_id].base_value) + int(fixture_bonus(table, "group_base_gold"))
 	var price_pct = float(pricing.price_pct) + fixture_bonus(table, "table_gold")
 	return Rules.payment(base, price_quality, price_pct, multiplier, int(pricing.flat_gold), guest.get("payment_override", "") == "ZERO")
+
+func service_capacity(effect: String, bonus: int) -> int:
+	var base = int(chapter.movement.get(SERVICE_CAPACITY_KEYS.get(effect, ""), 1))
+	return base + bonus
 
 func start_day() -> Dictionary:
 	if phase != "NIGHT":
@@ -850,11 +905,11 @@ func start_day() -> Dictionary:
 	next_food_id = 1
 	next_order_id = 1
 	modifiers = effective_modifiers()
-	waiter_order_limit = 1 + int(modifiers.get("waiter_orders", 0))
-	waiter_food_limit = 1 + int(modifiers.get("waiter_food", 0))
-	chef_carry_limit = int(chapter.movement.chef_carry_capacity) + int(modifiers.get("chef_carry", 0))
-	stove_capacity = int(chapter.movement.stove_capacity) + int(modifiers.get("stove_space", 0))
-	pass_capacity = int(chapter.movement.pass_capacity) + int(modifiers.get("pass_space", 0))
+	waiter_order_limit = service_capacity("waiter_orders", int(modifiers.get("waiter_orders", 0)))
+	waiter_food_limit = service_capacity("waiter_food", int(modifiers.get("waiter_food", 0)))
+	chef_carry_limit = service_capacity("chef_carry", int(modifiers.get("chef_carry", 0)))
+	stove_capacity = service_capacity("stove_space", int(modifiers.get("stove_space", 0)))
+	pass_capacity = service_capacity("pass_space", int(modifiers.get("pass_space", 0)))
 	guest_walk_speed = float(chapter.movement.guest_speed) * (1.0 + float(modifiers.get("guest_speed", 0.0)))
 	chef_walk_speed = float(chapter.movement.chef_speed) * (1.0 + float(modifiers.get("chef_speed", 0.0)))
 	trophy_yield_rng = _rng("trophy_yield") if modifiers.has("cook_yield") else null
@@ -867,12 +922,23 @@ func start_day() -> Dictionary:
 	stats.reputation_at_opening = reputation
 	stats.completed_before_midnight = 0
 	stats.refused_no_table = 0
+	if reservations.enabled():
+		stats.base_meals = 0
+		stats.quality_premiums = 0
+		stats.fulfillment_bonus = 0
+		stats.desserts_sold = 0
+		stats.dessert_income = 0
 	for event in major_events_for():
 		if event.has("quality_inspection") and int(event.from_day) + int(event.special_visits[0].day_offset) == day:
 			stats.quality_inspection = {"expected": int(event.special_visits[0].size), "served": 0, "quality_sum": 0.0}
 			break
 	navigation = Grid.solid_cells(layout)
 	service_routes.prepare(layout, navigation)
+	if layout.get("staff_only_regions", []).is_empty():
+		guest_routes = service_routes
+	else:
+		if guest_routes == service_routes: guest_routes = ServiceRoutes.new()
+		guest_routes.prepare(layout, Grid.guest_solid_cells(layout, navigation))
 	for f in Grid.facilities(layout, "table"):
 		var cells = Grid.interaction_cells(f)
 		var slots = []
@@ -892,6 +958,7 @@ func start_day() -> Dictionary:
 			staff.append({"id": staff.size() + 1, "role": role, "pos": Vector2(cell), "task": {}, "path": [], "carry_orders": [], "carry_food": [], "reason": "暂无任务", "time": {"move": 0, "cook": 0, "interact": 0, "idle": 0, "blocked": 0}})
 			if role == "waiter":
 				staff.back().idle_walk_after = _idle_walk_delay(2.6, 5.8)
+	reservations.begin_day(self)
 	_build_arrivals()
 	revision += 1
 	return {"ok": true}
@@ -947,15 +1014,15 @@ func draw_trophy() -> Dictionary:
 
 func _weighted_guest(rarity: String, rng: RandomNumberGenerator) -> String:
 	var sum_weights = 0
+	var pool = []
 	for g in guest_defs.values():
-		if g.rarity == rarity:
-			sum_weights += int(g.pool_weight)
+		if g.rarity != rarity or g.get("group_only", false) or day < int(g.get("from_day", 1)): continue
+		pool.append(g)
+		sum_weights += int(g.pool_weight)
 	var roll = rng.randi_range(1, maxi(1, sum_weights))
-	for g in guest_defs.values():
-		if g.rarity == rarity:
-			roll -= int(g.pool_weight)
-			if roll <= 0:
-				return g.id
+	for g in pool:
+		roll -= int(g.pool_weight)
+		if roll <= 0: return g.id
 	return "normal"
 
 func _clear_guest_queues() -> void:
@@ -974,10 +1041,15 @@ func _reset_seating() -> void:
 
 func _regular_visits(counts: Dictionary, rng: RandomNumberGenerator) -> Array:
 	var visits = []
+	var group_guests = {}
+	for group in chapter.guest_groups:
+		if group.has("guest"): group_guests[int(group.size)] = str(group.guest)
 	for size in [2, 4]:
+		var fixed_guest = str(group_guests.get(size, ""))
 		for i in range(int(counts[str(size)])):
 			var members = []
-			for j in range(size): members.append(_weighted_guest("normal", rng))
+			for j in range(size):
+				members.append(_weighted_guest("normal", rng) if fixed_guest.is_empty() else fixed_guest)
 			visits.append(members)
 	for i in range(int(counts.normal)): visits.append([_weighted_guest("normal", rng)])
 	for i in range(int(counts.rare)): visits.append([_weighted_guest("rare", rng)])
@@ -998,14 +1070,16 @@ func _regular_counts(events: Array) -> Dictionary:
 	for tier in chapter.get("demand_curve", []):
 		if day >= int(tier.from_day): demand = tier
 	normal_pct += float(modifiers.normal_arrivals)
-	var normal = Rules.customer_count(int(demand.normal), normal_pct, normal_flat)
-	var counts = {"normal":normal, "rare":Rules.customer_count(int(demand.rare), rare_pct, rare_flat), "2":0, "4":0}
+	var totals = {"normal": Rules.customer_count(int(demand.normal), normal_pct, normal_flat),
+		"rare": Rules.customer_count(int(demand.rare), rare_pct, rare_flat)}
+	var counts = totals.merged({"2": 0, "4": 0})
 	for group in chapter.guest_groups:
-		if day < int(group.from_day): continue
+		if day < int(group.from_day) or (group.has("plot") and group.plot not in layout.unlocked_plots): continue
 		var size = int(group.size)
-		var count = mini(floori(float(counts.normal) / size), roundi(normal * float(group.share) / size))
+		var rarity = str(guest_defs[group.guest].rarity) if group.has("guest") else "normal"
+		var count = mini(floori(float(counts[rarity]) / size), roundi(float(totals[rarity]) * float(group.share) / size))
 		counts[str(size)] = count
-		counts.normal -= count * size
+		counts[rarity] -= count * size
 	for event in events:
 		for category in event.get("traffic", {}):
 			var base = int(counts[category])
@@ -1027,15 +1101,20 @@ func _build_arrivals() -> void:
 	var counts = _regular_counts(events)
 	var visits = _regular_visits(counts, _rng("customer_types"))
 	var people = int(counts.normal) + int(counts.rare) + int(counts["2"]) * 2 + int(counts["4"]) * 4
+	if not reservations.live.is_empty():
+		reservations.use_regular_visits(visits)
+		people = 0
+		for visit in visits: people += visit.size()
 	arrival_plan = []
 	var timing = _rng("arrival_times")
+	var crowd_timing = _rng("courtyard_arrival_window") if reservations.enabled() else null
 	var cutoff = int(floor(day_ticks * chapter.arrival_cutoff_ratio))
 	var windows = [[1, cutoff, people]]
 	for event in events:
 		if not event.has("arrival_peak"): continue
 		var peak = event.arrival_peak
-		var peak_start = clampi(ceili((float(peak.start_minute) - 540) * day_ticks / 720.0), 1, cutoff - 1)
-		var peak_end = clampi(ceili((float(peak.end_minute) - 540) * day_ticks / 720.0), peak_start + 1, cutoff)
+		var peak_start = clampi(tick_at_clock(float(peak.start_minute)), 1, cutoff - 1)
+		var peak_end = clampi(tick_at_clock(float(peak.end_minute)), peak_start + 1, cutoff)
 		var peak_count = roundi(people * float(peak.share))
 		var before_length = peak_start - 1
 		var outside_length = before_length + cutoff - peak_end
@@ -1060,6 +1139,11 @@ func _build_arrivals() -> void:
 		for visit_index in range(scheduled.size()):
 			var arrival_tick = int(window[0]) + mini(window_size - 1, floori((visit_index + timing.randf()) / scheduled.size() * window_size))
 			var members = scheduled[visit_index]
+			var rush = guest_defs[members[0]].get("arrival_window", {})
+			if not rush.is_empty() and crowd_timing != null and crowd_timing.randf() < float(rush.share):
+				var from = tick_at_clock(float(rush.start_minute))
+				var to = mini(cutoff - 1, tick_at_clock(float(rush.end_minute)))
+				if from <= to: arrival_tick = crowd_timing.randi_range(from, to)
 			var leader = arrival_plan.size() + 1
 			for type in members:
 				var plan = {"id": arrival_plan.size() + 1, "type": type, "tick": arrival_tick}
@@ -1067,6 +1151,7 @@ func _build_arrivals() -> void:
 					plan.party_id = leader
 					plan.party_size = members.size()
 				arrival_plan.append(plan)
+	reservations.append_arrivals(arrival_plan)
 	for event in events:
 		if not event.has("special_guest"): continue
 		for visit in event.special_visits:
@@ -1084,11 +1169,42 @@ func _add_special_visit(guest_type: String, size: int, seconds: float) -> void:
 			plan.party_size = size
 		arrival_plan.append(plan)
 
-# One real simulation tick represents an equal share of the 09:00?21:00 shift.
+# The courtyard evening uses longer seating windows within the same shift.
+func tick_at_clock(minute: float) -> int:
+	for index in range(1, clock_anchors.size()):
+		var end = clock_anchors[index]
+		if minute > end.x: continue
+		var start = clock_anchors[index - 1]
+		var weight = inverse_lerp(start.x, end.x, minute)
+		return ceili(lerpf(start.y, end.y, weight) - 0.00001)
+	return midnight_ticks
+
+func minute_at_tick(value: int) -> int:
+	for index in range(1, clock_anchors.size()):
+		var end = clock_anchors[index]
+		if value > end.y: continue
+		var start = clock_anchors[index - 1]
+		var weight = inverse_lerp(start.y, end.y, value)
+		return floori(lerpf(start.x, end.x, weight) + 0.00001)
+	return 1440
+
 func clock_minutes() -> int:
-	if phase == "NIGHT": return 9 * 60
-	if phase == "REPORT": return 24 * 60
-	return mini(24 * 60, 9 * 60 + int(floor(float(tick) * 12.0 * 60.0 / float(day_ticks))))
+	if phase == "NIGHT": return 540
+	if phase == "REPORT": return 1440
+	return minute_at_tick(tick)
+
+func courtyard_outlook(date: int) -> String:
+	if not reservations.enabled(): return ""
+	var profile = guest_defs.courtyard_theater
+	var rush = profile.arrival_window
+	var guests: Array[String] = ["%s–%s 剧院散场客" % [ReservationBook.time_text(int(rush.start_minute)), ReservationBook.time_text(int(rush.end_minute))]]
+	if date >= int(guest_defs.courtyard_connoisseur.from_day):
+		guests.append("品鉴熟客")
+	for group in chapter.guest_groups:
+		if int(group.size) == 4 and date >= int(group.from_day):
+			guests.append("商务四人桌")
+			break
+	return " · ".join(guests)
 
 func clock_text() -> String:
 	var minutes = clock_minutes()
@@ -1163,9 +1279,10 @@ func _spawn_customer(plan: Dictionary) -> void:
 func _spawn_party(plans: Array) -> void:
 	var size = plans.size()
 	var leader = int(plans[0].id)
+	var booking = str(plans[0].get("booking", ""))
 	var no_table = size > 1 and tables_by_size[size].is_empty()
 	stats.arrived += size
-	if no_table or _queue_count() + size > int(attributes.queue_capacity):
+	if booking.is_empty() and (no_table or _queue_count() + size > int(attributes.queue_capacity)):
 		stats.refused += size
 		stats.funnel.R += size
 		for index in range(size):
@@ -1185,7 +1302,8 @@ func _spawn_party(plans: Array) -> void:
 		members.append(c.id)
 	if size > 1:
 		parties[leader] = {"members": members, "remaining": size, "at_exit": 0, "ready_tick": tick + Rules.ticks(1.2, tick_ms)}
-	guest_queues[size].append(leader)
+	if booking.is_empty(): guest_queues[size].append(leader)
+	else: reservations.party_arrived(booking, members)
 	queued_people += size
 	stats.admitted += size
 	guest_moment.emit(leader, &"arrival")
@@ -1194,6 +1312,7 @@ func _spawn_party(plans: Array) -> void:
 func _create_guest(plan: Dictionary, size: int, leader: int, index: int) -> Dictionary:
 	var id = int(plan.id)
 	var c = {"id": id, "type": plan.type, "state": "QUEUE", "state_tick": tick, "arrival_tick": tick, "pos": Grid.vec(layout.entrance), "path": [], "seat": "", "seat_key": "", "recipe": "", "order": 0, "reserved_by": 0, "deadline": 0, "food_start": 0, "next_penalty": 0, "food_max": 0, "served_quality": 1.0, "payment_committed": false, "terminal": "", "ready_tick": 0, "party_id": leader if size > 1 else 0, "party_size": size, "party_index": index}
+	if plan.has("booking"): c.booking = plan.booking
 	customers[id] = c
 	active_customers[id] = c
 	return c
@@ -1222,6 +1341,11 @@ func _move(entity: Dictionary, speed: float) -> bool:
 func _guest_seconds(c: Dictionary, field: String) -> float:
 	var g = guest_defs[c.type]
 	var common = chapter.common_guest_template
+	if c.get("course", "main") == "dessert":
+		var dessert = recipes[c.recipe]
+		match field:
+			"eat": return float(dessert.eat_seconds)
+			"order", "food_max", "cycle": return float(dessert.wait_seconds)
 	match field:
 		"choose": return float(common.choose_seconds) * float(g.get("choose_time_multiplier", 1.0)) * (1.0 - float(modifiers.get("choose_reduction", 0.0)))
 		"eat": return guest_eating_duration(str(c.type), str(c.seat))
@@ -1250,12 +1374,9 @@ func _advance_customer(c: Dictionary) -> void:
 			c.state_tick = tick
 			c.deadline = tick + Rules.ticks(_guest_seconds(c, "choose"), tick_ms)
 	elif c.state == "CHOOSING" and tick >= int(c.deadline):
-		var rng = _rng("dish_%d" % c.id)
-		c.recipe = menu[rng.randi_range(0, menu.size() - 1)]
-		c.state = "READY"
-		c.state_tick = tick
-		c.ready_tick = tick
-		c.deadline = tick + Rules.ticks(_guest_seconds(c, "order"), tick_ms)
+		if c.get("course", "main") == "main":
+			c.recipe = _choose_main(c)
+		_ready_to_order(c)
 	elif c.state == "EATING" and tick >= int(c.deadline):
 		_checkout(c)
 	elif c.state == "LEAVING" and int(c.state_tick) < tick:
@@ -1273,6 +1394,27 @@ func _advance_customer(c: Dictionary) -> void:
 		if _move(c, guest_walk_speed):
 			c.state = "GONE"
 
+func _choose_main(c: Dictionary) -> String:
+	var key = str(c.get("booking", ""))
+	if not key.is_empty(): return str(reservations.live[key].recipe)
+	var rng = _rng("dish_%d" % c.id)
+	if not reservations.enabled(): return str(menu[rng.randi_range(0, menu.size() - 1)])
+	var mains = menu.filter(func(id): return not is_dessert(id))
+	var preferences = guest_defs[c.type].get("dish_weights", {})
+	var total = 0
+	for id in mains: total += int(preferences.get(id, 1))
+	var roll = rng.randi_range(1, total)
+	for id in mains:
+		roll -= int(preferences.get(id, 1))
+		if roll <= 0: return str(id)
+	return str(mains[0])
+
+func _ready_to_order(c: Dictionary) -> void:
+	c.state = "READY"
+	c.state_tick = tick
+	c.ready_tick = tick
+	c.deadline = tick + Rules.ticks(_guest_seconds(c, "order"), tick_ms)
+
 func _exit_street(c: Dictionary, from_door: bool = false) -> void:
 	if not from_door and c.terminal != "R": c.pos = Grid.vec(layout.exit) + party_offset(c)
 	c.state = "EXITING"
@@ -1282,6 +1424,11 @@ func _exit_street(c: Dictionary, from_door: bool = false) -> void:
 
 func _apply_patience(c: Dictionary) -> void:
 	if not c.terminal.is_empty():
+		return
+	if c.get("course", "main") == "dessert":
+		if (c.state == "READY" and tick >= int(c.deadline)) or (c.state == "FOOD" and tick >= int(c.food_max)):
+			_cancel_order(int(c.order))
+			_terminal(c, "S")
 		return
 	if c.state == "READY" and tick >= int(c.deadline):
 		_terminal(c, "O")
@@ -1300,22 +1447,40 @@ func _apply_patience(c: Dictionary) -> void:
 		if not bool(guest.get("unlimited_food_wait", false)) and tick >= int(c.food_max):
 			_terminal(c, "F")
 
+func _expire_booking(members: Array) -> void:
+	var places = {}
+	for id in members:
+		var c = customers[id]
+		c.pos = queue_spot(c, 0, places)
+		stats.queue_waits.append({"seconds": (tick - int(c.arrival_tick)) * tick_ms / 1000.0, "success": false})
+		_terminal(c, "Q")
+	queued_people -= members.size()
+
 func _assign_seats() -> void:
+	if not reservations.live.is_empty(): reservations.seat_waiting(self)
 	for size in PARTY_SIZES:
 		var queue = guest_queues[size]
 		var head = int(queue_heads[size])
 		if head == queue.size(): continue
 		var free = []
 		for table in tables_by_size[size]:
-			if seats[table_slots[table][0]] == 0: free.append(table)
+			if seats[table_slots[table][0]] == 0 and reservations.table_open_for_walk_ins(self, table): free.append(table)
 		while head < queue.size():
 			var leader = int(queue[head])
 			if customers[leader].state == "QUEUE":
 				var party = parties.get(leader, {})
 				if tick < int(party.get("ready_tick", 0)) or free.is_empty(): break
 				var rng = _rng("seat_%d" % leader)
-				var table = free.pop_at(rng.randi_range(0, free.size() - 1))
+				var choices = free
+				var preferred = str(guest_defs[customers[leader].type].get("preferred_room_type", ""))
+				if not preferred.is_empty():
+					var matching = free.filter(func(id): return reservations.table_room_type(id) == preferred)
+					if not matching.is_empty(): choices = matching
+				var table = choices[rng.randi_range(0, choices.size() - 1)]
+				free.erase(table)
 				_seat_party(party.get("members", [leader]), table)
+				if reservations.table_has_room(table):
+					free = free.filter(func(candidate): return reservations.table_open_for_walk_ins(self, candidate))
 			head += 1
 			queued_people -= size
 		if head == queue.size():
@@ -1333,7 +1498,7 @@ func _seat_party(members: Array, table: String) -> void:
 		c.seat_key = slot
 		c.state = "SEATING"
 		c.state_tick = tick
-		c.path = service_routes.path(c.pos, seat_cells[slot])
+		c.path = guest_routes.path(c.pos, seat_cells[slot])
 		stats.queue_waits.append({"seconds": (tick - int(c.arrival_tick)) * tick_ms / 1000.0, "success": true})
 
 func _seat_key(c: Dictionary) -> String:
@@ -1359,8 +1524,14 @@ func _pending_orders(recipe_id: String = "") -> Array:
 	for o in orders.values():
 		if o.status == "ACTIVE" and int(o.submitted_tick) >= 0 and o.supply == "NONE" and (recipe_id.is_empty() or o.recipe == recipe_id):
 			result.append(o)
-	result.sort_custom(func(a, b): return a.submitted_tick < b.submitted_tick or (a.submitted_tick == b.submitted_tick and a.id < b.id))
+	result.sort_custom(func(a, b): return _earlier_meal(a, b, "submitted_tick"))
 	return result
+
+func _earlier_meal(a: Dictionary, b: Dictionary, timestamp: String) -> bool:
+	var a_due = int(a.get("service_due", 2147483647))
+	var b_due = int(b.get("service_due", 2147483647))
+	if a_due != b_due: return a_due < b_due
+	return a[timestamp] < b[timestamp] or (a[timestamp] == b[timestamp] and a.id < b.id)
 
 func _pass_free(occupied := -1) -> int:
 	var reserved = 0
@@ -1508,6 +1679,9 @@ func _arrive_task(s: Dictionary) -> void:
 			guest_moment.emit(c.id, &"eating")
 			c.state_tick = tick
 			c.served_quality = _decorated_quality(float(f.quality), fixture_bonus(str(c.seat), "table_quality"))
+			if not str(o.get("booking_main", "")).is_empty():
+				c.main_quality = c.served_quality
+				c.main_served_tick = tick
 			if c.type == "food_inspector" and stats.has("quality_inspection"):
 				stats.quality_inspection.served += 1
 				stats.quality_inspection.quality_sum += c.served_quality
@@ -1538,19 +1712,10 @@ func _complete_action(s: Dictionary) -> void:
 	var t = s.task
 	if t.kind == "ORDER":
 		var c = customers[int(t.customer_id)]
-		var id = next_order_id
-		next_order_id += 1
-		orders[id] = {"id": id, "customer": c.id, "seat": c.seat, "recipe": c.recipe, "created_tick": tick, "submitted_tick": -1, "served_tick": -1, "status": "ACTIVE", "supply": "NONE", "supply_owner": 0, "delivery_owner": 0, "food": 0}
-		c.order = id
-		c.state = "FOOD"
-		guest_moment.emit(c.id, &"waiting")
-		c.state_tick = tick
-		c.reserved_by = 0
-		c.food_start = tick
-		c.next_penalty = tick + Rules.ticks(_guest_seconds(c, "cycle"), tick_ms)
-		c.food_max = tick + Rules.ticks(_guest_seconds(c, "food_max"), tick_ms)
-		s.carry_orders.append(id)
-		stats.order_waits.append({"seconds": (tick - int(c.ready_tick)) * tick_ms / 1000.0, "success": true, "table": c.seat})
+		_take_meal(s, c)
+		for id in reservations.group_for_order(c):
+			var member = customers[id]
+			if member.state == "READY": _take_meal(s, member)
 	elif t.kind == "SUBMIT":
 		for id in s.carry_orders:
 			if _order_active(int(id)): orders[int(id)].submitted_tick = tick
@@ -1586,6 +1751,26 @@ func _complete_action(s: Dictionary) -> void:
 			o.supply = "IN_TRANSIT"
 			s.carry_food.append(f.id)
 	_finish_task(s)
+
+func _take_meal(s: Dictionary, c: Dictionary) -> void:
+	var id = next_order_id
+	next_order_id += 1
+	var meal = {"id": id, "customer": c.id, "seat": c.seat, "recipe": c.recipe, "created_tick": tick, "submitted_tick": -1, "served_tick": -1, "status": "ACTIVE", "supply": "NONE", "supply_owner": 0, "delivery_owner": 0, "food": 0}
+	var key = str(c.get("booking", ""))
+	if not key.is_empty() and c.get("course", "main") == "main":
+		meal.booking_main = key
+		meal.service_due = reservations.order_deadline(c)
+	orders[id] = meal
+	c.order = id
+	c.state = "FOOD"
+	guest_moment.emit(c.id, &"waiting")
+	c.state_tick = tick
+	c.reserved_by = 0
+	c.food_start = tick
+	c.next_penalty = tick + Rules.ticks(_guest_seconds(c, "cycle"), tick_ms)
+	c.food_max = tick + Rules.ticks(_guest_seconds(c, "food_max"), tick_ms)
+	s.carry_orders.append(id)
+	stats.order_waits.append({"seconds": (tick - int(c.ready_tick)) * tick_ms / 1000.0, "success": true, "table": c.seat})
 
 func _dispatch_staff(s: Dictionary) -> void:
 	if s.role == "waiter":
@@ -1623,10 +1808,11 @@ func _assign_waiter_pickup(s: Dictionary) -> bool:
 	var selected = []
 	for o in orders.values():
 		if o.status != "ACTIVE" or o.supply != "AT_PASS" or int(o.delivery_owner) != 0: continue
+		if not reservations.pickup_ready(self, o): continue
 		var index = 0
 		while index < selected.size():
 			var current = selected[index]
-			if o.created_tick < current.created_tick or (o.created_tick == current.created_tick and o.id < current.id): break
+			if _earlier_meal(o, current, "created_tick"): break
 			index += 1
 		if index >= waiter_food_limit: continue
 		selected.insert(index, o)
@@ -1649,6 +1835,11 @@ func _assign_waiter_order(s: Dictionary) -> bool:
 		if id <= 0: continue
 		var c = customers[id]
 		if c.state != "READY" or int(c.reserved_by) != 0 or not c.terminal.is_empty(): continue
+		var group = reservations.group_for_order(c)
+		if not group.is_empty():
+			var unfinished = group.map(func(member): return customers[member]).filter(func(member): return member.terminal.is_empty())
+			var ready = unfinished.all(func(member): return member.state == "READY")
+			if not ready or unfinished[0].id != c.id: continue
 		var distance = service_routes.distance(s.pos, _seat_cell(c))
 		if nearest.is_empty() or distance < shortest or (distance == shortest and (c.ready_tick < nearest.ready_tick or (c.ready_tick == nearest.ready_tick and c.id < nearest.id))):
 			nearest = c
@@ -1831,17 +2022,15 @@ func _cancel_order(order_id: int) -> void:
 		s.carry_orders.erase(order_id)
 
 func _checkout(c: Dictionary) -> void:
-	if c.payment_committed or not c.terminal.is_empty():
-		return
+	if not c.terminal.is_empty(): return
 	var guest = guest_defs[c.type]
-	var payment = meal_price(c.recipe, float(c.served_quality), modifiers, guest, str(c.seat))
-	gold += payment
-	stats.income += payment
-	stats.income_recipes[c.recipe] = int(stats.income_recipes.get(c.recipe, 0)) + payment
-	stats.income_guests[c.type] = int(stats.income_guests.get(c.type, 0)) + payment
-	stats.guest_checkout_counts[c.type] = int(stats.guest_checkout_counts.get(c.type,0)) + 1
-	if payment > 0:
-		stats.payer_count += 1
+	if c.get("course", "main") == "dessert":
+		_settle_course(c, guest)
+		_terminal(c, "S")
+		guest_moment.emit(c.id, &"after_meal")
+		return
+	if c.payment_committed: return
+	_settle_course(c, guest)
 	var expectation = float(guest.get("quality_expectation_override", chapter.common_guest_template.expected_quality)) + float(modifiers.get("quality_expectation_add", 0.0))
 	var gap = maxi(0, int(ceil((expectation - float(c.served_quality)) / float(chapter.quality_rules.step) - 0.0000001)))
 	var quality_loss = gap * int(chapter.quality_rules.disappointment_penalty_per_step)
@@ -1856,8 +2045,44 @@ func _checkout(c: Dictionary) -> void:
 	stats.quality_penalty_raw += quality_loss
 	stats.quality_penalty_actual += actual_loss
 	c.payment_committed = true
+	c.main_finished = true
 	stats.completed += 1
+	stats.guest_checkout_counts[c.type] = int(stats.guest_checkout_counts.get(c.type, 0)) + 1
 	if tick < midnight_ticks: stats.completed_before_midnight += 1
+	if _request_dessert(c, guest): return
+	_terminal(c, "S")
+	guest_moment.emit(c.id, &"after_meal")
+
+func _request_dessert(c: Dictionary, guest: Dictionary) -> bool:
+	var chance = float(guest.get("dessert_chance", 0.0))
+	if chance <= 0.0 or tick >= midnight_ticks or _rng("dessert_%d" % c.id).randf() >= chance: return false
+	var index = menu.find_custom(is_dessert)
+	if index < 0: return false
+	c.order = 0
+	c.recipe = menu[index]
+	c.course = "dessert"
+	_ready_to_order(c)
+	return true
+
+func _settle_course(c: Dictionary, guest: Dictionary) -> void:
+	var payment = meal_price(c.recipe, float(c.served_quality), modifiers, guest, str(c.seat))
+	gold += payment
+	stats.income += payment
+	stats.income_recipes[c.recipe] = int(stats.income_recipes.get(c.recipe, 0)) + payment
+	stats.income_guests[c.type] = int(stats.income_guests.get(c.type, 0)) + payment
+	if payment > 0 and not c.get("paid_once", false):
+		c.paid_once = true
+		stats.payer_count += 1
+	if reservations.enabled():
+		var base = meal_price(c.recipe, minf(1.0, float(c.served_quality)), modifiers, guest, str(c.seat))
+		var premium = payment - base
+		stats.base_meals += base
+		stats.quality_premiums += premium
+		c.base_spend = int(c.get("base_spend", 0)) + base
+		c.premium_spend = int(c.get("premium_spend", 0)) + premium
+		if c.get("course", "main") == "dessert":
+			stats.desserts_sold += 1
+			stats.dessert_income += payment
 	var o = orders[int(c.order)]
 	o.status = "COMPLETE"
 	var food = foods[int(o.food)]
@@ -1865,10 +2090,12 @@ func _checkout(c: Dictionary) -> void:
 	food.location_id = ""
 	food.bound_order = 0
 	stats.consumed += 1
-	_terminal(c, "S")
-	if payment > 0:
-		payment_received.emit(c.pos, payment)
-	guest_moment.emit(c.id, &"after_meal")
+	if payment > 0: payment_received.emit(c.pos, payment)
+
+func credit_fulfillment(amount: int) -> void:
+	gold += amount
+	stats.fulfillment_bonus += amount
+	stats.income += amount
 
 func _record_food_wait(c: Dictionary, success: bool) -> void:
 	var pass_tick = int(orders.get(int(c.order), {}).get("pass_tick", -1))
@@ -1914,10 +2141,12 @@ func _start_leaving(c: Dictionary) -> void:
 		_exit_street(c, true)
 		return
 	var slot = _seat_key(c)
-	if int(seats.get(slot, 0)) == int(c.id): seats[slot] = 0
+	if int(seats.get(slot, 0)) == int(c.id):
+		seats[slot] = 0
+		reservations.on_seat_released(self, str(c.seat))
 	c.state = "LEAVING"
 	c.state_tick = tick
-	c.path = service_routes.path(c.pos, Vector2i(Grid.vec(layout.exit)))
+	c.path = guest_routes.path(c.pos, Vector2i(Grid.vec(layout.exit)))
 
 func _settle_quality_inspection() -> void:
 	if not stats.has("quality_inspection"): return
@@ -1956,6 +2185,12 @@ func _close_day() -> void:
 		buff_states[id].remaining_days = int(buff_states[id].remaining_days) - 1
 		if buff_states[id].remaining_days <= 0:
 			buff_states.erase(id)
+	if reservations.enabled():
+		stats.reservations = reservations.finish_day(self)
+		if reservations.story.enabled():
+			stats.contracts = []
+			stats.story_notices = reservations.story.finish_day(self, reservations.records, stats.reservations)
+			if day == int(chapter.chapter_days): stats.chapter_review = reservations.story.evaluation()
 	stats.day = day
 	stats.planned = arrival_plan.size()
 	_award_service_stars()
@@ -2018,6 +2253,7 @@ func continue_night() -> Dictionary:
 		return {"ok": false, "error": "本章已经结束或尚未结算"}
 	day += 1
 	phase = "NIGHT"
+	reservations.story.open_day(day)
 	night_spend = 0
 	tick = 0
 	customers.clear()
@@ -2028,10 +2264,11 @@ func continue_night() -> Dictionary:
 	stoves.clear()
 	_reset_seating()
 	stats.clear()
+	var opened = _open_scheduled_plots()
 	_refresh_shop()
 	trophy_draws_today = 0
 	revision += 1
-	return {"ok": true}
+	return {"ok": true, "opened_plots": opened}
 
 func live_metrics() -> Dictionary:
 	var result = {"queue": 0, "ready": 0, "food": 0, "eating": 0, "arrived": int(stats.get("arrived", 0)), "completed": int(stats.get("completed", 0)), "pending": 0, "at_pass": _active_foods("PASS").size(), "income": int(stats.get("income", 0))}
@@ -2089,13 +2326,17 @@ func invariant_errors() -> Array:
 
 func export_state() -> Dictionary:
 	# DAY is intentionally saved only as its already-committed pre-opening checkpoint.
-	return {"save_version": chapter.save_version, "config_version": chapter.config_version, "chapter_id": chapter.id, "phase": phase, "day": day, "seed": seed_value, "gold": gold, "reputation": reputation, "total_reputation": total_reputation, "stars": stars, "owned_relics": owned_relics.duplicate(), "trophy_draws_total": trophy_draws_total, "trophy_draws_today": trophy_draws_today, "last_trophy_id": last_trophy_id, "trophy_rng_state": str(trophy_rng.state), "attributes": attributes.duplicate(true), "upgrade_purchases": upgrade_purchases.duplicate(true), "owned_recipes": owned_recipes.duplicate(), "menu": menu.duplicate(), "layout": layout.duplicate(true), "buff_states": buff_states.duplicate(true), "shop": shop.duplicate(true), "buff_bag": buff_bag.duplicate(), "shop_rng_state": str(shop_rng.state), "night_spend": night_spend, "reports": reports.duplicate(true), "last_report": last_report.duplicate(true), "major_event_claims": major_event_claims.duplicate(), "major_event_views": major_event_views.duplicate()}
+	var state = {"save_version": chapter.save_version, "config_version": chapter.config_version, "chapter_id": chapter.id, "phase": phase, "day": day, "seed": seed_value, "gold": gold, "reputation": reputation, "total_reputation": total_reputation, "stars": stars, "owned_relics": owned_relics.duplicate(), "trophy_draws_total": trophy_draws_total, "trophy_draws_today": trophy_draws_today, "last_trophy_id": last_trophy_id, "trophy_rng_state": str(trophy_rng.state), "attributes": attributes.duplicate(true), "upgrade_purchases": upgrade_purchases.duplicate(true), "owned_recipes": owned_recipes.duplicate(), "menu": menu.duplicate(), "layout": layout.duplicate(true), "buff_states": buff_states.duplicate(true), "shop": shop.duplicate(true), "buff_bag": buff_bag.duplicate(), "shop_rng_state": str(shop_rng.state), "night_spend": night_spend, "reports": reports.duplicate(true), "last_report": last_report.duplicate(true), "major_event_claims": major_event_claims.duplicate(), "major_event_views": major_event_views.duplicate()}
+	if reservations.enabled(): state.reservation_book = reservations.export_state()
+	return state
 
 func restore_state(saved: Dictionary) -> Dictionary:
 	if saved.get("config_version", "") != str(chapter.config_version) or int(saved.get("save_version", -1)) != int(chapter.save_version) or saved.get("chapter_id", "") != chapter.id:
 		return {"ok": false, "error": "存档版本不兼容，请重新开始本章"}
 	if saved.get("phase", "") not in ["NIGHT", "REPORT"] or int(saved.get("day", 0)) < 1 or int(saved.get("day", 0)) > int(chapter.chapter_days):
 		return {"ok": false, "error": "存档阶段无效"}
+	if reservations.enabled() and not reservations.saved_state_valid(saved.get("reservation_book"), int(saved.day), str(saved.phase), recipes, saved.get("menu")):
+		return {"ok": false, "error": "存档预约记录无效"}
 	for key in ["seed", "gold", "reputation", "attributes", "upgrade_purchases", "owned_recipes", "menu", "layout", "buff_states", "shop", "reports", "last_report", "shop_rng_state", "stars", "owned_relics", "trophy_draws_total", "trophy_draws_today", "last_trophy_id", "trophy_rng_state"]:
 		if not saved.has(key):
 			return {"ok": false, "error": "存档缺少字段：" + key}
@@ -2115,6 +2356,8 @@ func restore_state(saved: Dictionary) -> Dictionary:
 		unique_claims[id] = true
 	for key in ["width","height","entrance","exit","waiter_spawn","chef_spawn","facilities","plots","unlocked_plots"]:
 		if not saved.layout.has(key): return {"ok":false,"error":"存档布局缺字段："+key}
+	for key in ["floor_regions", "staff_only_regions", "courtyard"]:
+		if saved.layout.get(key) != chapter.initial_layout.get(key): return {"ok":false,"error":"存档建筑轮廓或通道无效"}
 	if saved.layout.plots != chapter.land_plots or not saved.layout.unlocked_plots is Array or saved.layout.unlocked_plots.size() > chapter.land_plots.size():
 		return {"ok":false,"error":"存档地块配置无效"}
 	for i in range(saved.layout.unlocked_plots.size()):
@@ -2187,6 +2430,8 @@ func restore_state(saved: Dictionary) -> Dictionary:
 		if not recipes.has(id): return {"ok": false, "error": "存档菜谱无效"}
 	for id in saved.menu:
 		if id not in saved.owned_recipes: return {"ok": false, "error": "存档菜单未解锁"}
+	if reservations.enabled() and not saved.menu.any(func(id): return not is_dessert(id)):
+		return {"ok": false, "error": "存档菜单缺少主菜"}
 	for key in chapter.initial_attributes:
 		if not saved.attributes.has(key) or int(saved.attributes[key]) < 1 or int(saved.attributes[key]) > int(chapter.attribute_caps[key]):
 			return {"ok": false, "error": "存档容量无效"}
@@ -2216,6 +2461,7 @@ func restore_state(saved: Dictionary) -> Dictionary:
 	owned_recipes = saved.owned_recipes.duplicate()
 	menu = saved.menu.duplicate()
 	layout = saved.layout.duplicate(true)
+	reservations.load_state(saved.get("reservation_book", {}))
 	buff_states = saved.buff_states.duplicate(true)
 	for id in buff_states:
 		buff_states[id].stack_count = int(buff_states[id].stack_count)

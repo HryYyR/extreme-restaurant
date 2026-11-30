@@ -7,6 +7,7 @@ signal return_requested
 signal history_requested
 
 const Style = preload("res://scripts/ui/style.gd")
+const Book = preload("res://scripts/core/reservation_book.gd")
 const MajorEventPanel = preload("res://scripts/ui/major_event_panel.gd")
 const Charts = preload("res://scripts/ui/report_charts.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
@@ -57,6 +58,9 @@ func populate(report: Dictionary, previous: Dictionary, catalog: Dictionary, not
 		var shortfall = int(report.rent_amount) - int(report.gold_after)
 		var status = "已缴清" if report.rent_ok else "还差 %d$，章节结束" % shortfall
 		add_child(Style.text("周租 %d$ · %s" % [report.rent_amount, status], 15, Style.MUTED if report.rent_ok else Style.RED, true))
+	if report.has("chapter_review"):
+		var review = report.chapter_review
+		Style.readout(self, "trophy", "%s · %s" % [review.title, review.finale], "庭院晚宴章末评价", Style.GOLD)
 	if archive: return
 	var actions = HBoxContainer.new()
 	add_child(actions)
@@ -173,6 +177,44 @@ func _add_report_views(report: Dictionary, previous: Dictionary, catalog: Dictio
 		note.name = "ReportGuide"
 		guide.add_child(note)
 		note.set_line("阿禾 · 收摊手记", guide_line, "waiter")
+	if report.has("base_meals"): _add_reservations(views, report)
+
+func _add_reservations(views: TabContainer, report: Dictionary) -> void:
+	var page = VBoxContainer.new()
+	page.name = "预约"
+	views.add_child(page)
+	var amounts = HBoxContainer.new()
+	page.add_child(amounts)
+	for category in [["基础餐费", "base_meals"], ["品质溢价", "quality_premiums"], ["履约加价", "fulfillment_bonus"]]:
+		var total = _data_card(amounts)
+		total.add_child(Style.text(category[0], 13, Style.MUTED))
+		total.add_child(Style.text("%d $" % int(report.get(category[1], 0)), 19, Style.GOLD))
+	if int(report.get("desserts_sold", 0)) > 0:
+		page.add_child(Style.text("甜点加点 %d 份 · %d 金币" % [int(report.desserts_sold), int(report.dessert_income)], 13, Style.MUTED))
+	var grades = {"full": "按约完成", "partial": "基础完成", "failed": "未完成"}
+	for contract in report.get("contracts", []):
+		var reason = str(contract.get("reason", ""))
+		if int(contract.tables) < 2 and reason.is_empty(): continue
+		var payout = " · 加价 %d 金币" % int(contract.bonus) if int(contract.bonus) > 0 else ""
+		var outcome = grades[contract.grade] if reason.is_empty() else reason
+		page.add_child(Style.text("%s · 整单%s%s" % [contract.name, outcome, payout], 14, Style.GOLD, true))
+	for booking in report.get("reservations", []):
+		var item = _data_card(page)
+		var title = HBoxContainer.new()
+		item.add_child(title)
+		var name_label = Style.text("%s · %s" % [booking.name, booking.recipe], 16)
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title.add_child(name_label)
+		var color = Style.GREEN if booking.grade == "full" else (Style.GOLD if booking.grade == "partial" else Style.RED)
+		title.add_child(Style.text(grades[booking.grade], 15, color))
+		var detail = "%s · %s · 等位 %.1f 秒" % [booking.room, booking.slot, float(booking.wait_seconds)]
+		if int(booking.last_served) >= 0:
+			detail += " · %s 上齐 / %s 截止 · 间隔 %.1f 秒 · 品质 %d%%" % [Book.time_text(int(booking.last_served)), Book.time_text(int(booking.serve_by)), float(booking.spread_seconds), roundi(float(booking.quality) * 100.0)]
+		item.add_child(Style.text(detail, 13, Style.MUTED, true))
+		var revenue = "餐费 %d  ·  品质 +%d" % [int(booking.base), int(booking.premium)]
+		if not booking.get("shared_reward", false): revenue += "  ·  履约 +%d" % int(booking.bonus)
+		item.add_child(Style.text(revenue + " 金币", 13, Style.INK))
+		if not str(booking.reason).is_empty(): item.add_child(Style.text(booking.reason, 13, color, true))
 
 func _data_card(parent: Control) -> VBoxContainer:
 	var card = Style.card()

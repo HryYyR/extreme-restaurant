@@ -381,6 +381,36 @@ func verify_major_events() -> void:
 	var enhanced = Rules.payment(24, 1.0, float(inspection.chapter.events.food_review.payment_pct), 1.0, 0)
 	expect(inspection.stats.income == enhanced and enhanced > 24 and inspection.stats.quality_penalty_raw == 2, "EVENT: 品鉴同时提高结账单价和实际品质要求")
 
+func verify_courtyard_layout() -> void:
+	var second = Sim.new(Catalog.load_all("courtyard_dinner"))
+	expect(second.catalog.errors.is_empty(), "COURTYARD: 独立章节配置有效")
+	if not second.catalog.errors.is_empty(): return
+	expect(second.menu == ["courtyard_seabass", "courtyard_risotto"] and int(second.attributes.menu_slots) == 2 and not second.recipes.has("starter_rice"), "COURTYARD: 初始两道西餐，采购与菜谱收藏使用本章目录")
+	expect(second.events_for(6).is_empty() and not second.guest_defs.has("blogger"), "COURTYARD: 使用自己的事件日历和客群")
+	expect(not Grid.has_floor(second.layout, Vector2i(18, 14)) and not second.place_wall(Vector2i(18, 14)).ok and Grid.has_floor(second.layout, Vector2i(20, 4)), "COURTYARD: 天井切出真实 L 形轮廓，室外不可建造")
+	expect(not second.restore_state(Sim.new().export_state()).ok and Store.default_path("street_corner") != Store.default_path("courtyard_dinner"), "SAVE: 两个章节使用独立路径并拒绝串档")
+	for date in range(1, 4):
+		if not run_day(second):
+			expect(false, "COURTYARD: 第 %d 天可正常结束营业" % date)
+			return
+		if date == 1:
+			var rare = second.arrival_plan.filter(func(visit): return second.guest_defs[visit.type].rarity == "rare")
+			expect(second.arrival_plan.size() == 16 and rare.size() == 11 and rare.any(func(visit): return visit.type == "courtyard_anniversary" and visit.party_size == 2), "COURTYARD: 首日低客流且本章稀有客占多数")
+		var overnight = second.continue_night()
+		expect(overnight.ok, "COURTYARD: 正常进入第 %d 天夜晚" % (date + 1))
+		if date == 2:
+			expect(second.purchase_unlocked() and second.stars == int(second.last_report.stars_after), "COURTYARD: 第 3 天按日程免费开放采购厅")
+	var private_table = Grid.find(second.layout, "courtyard_private_table")
+	expect(Grid.table_size(private_table) == 4 and not private_table.is_empty() and second.shop[0].id == "courtyard_beef", "COURTYARD: 第 4 天后翼开放并到货红酒烩牛颊")
+	if private_table.is_empty() or not second.start_day().ok:
+		expect(false, "COURTYARD: 后翼开放后仍能开店")
+		return
+	var seat = Grid.interaction_cells(private_table)[0]
+	var guest_path = second.guest_routes.path(Grid.vec(second.layout.entrance), seat)
+	var staff_path = second.service_routes.path(Vector2(10, 3), seat)
+	expect(guest_path.has(Vector2(18, 7)) and not guest_path.has(Vector2(17, 2)) and staff_path.has(Vector2(17, 2)), "COURTYARD: 客人走庭院长廊，员工能从后勤门送餐")
+	expect(second.arrival_plan.any(func(visit): return visit.type == "courtyard_business" and visit.party_size == 4), "COURTYARD: 后翼开放后才出现商务四人桌")
+
 func _initialize() -> void:
 	call_deferred("execute")
 
@@ -787,7 +817,7 @@ func execute() -> void:
 		if not run_day(full): full_ok=false; break
 		if i<27 and not full.continue_night().ok: full_ok=false; break
 	expect(full_ok and full.last_report.result=="WIN" and full.day==28 and not full.continue_night().ok,"ECON-03: 28天四笔租金及最终胜利流程（高现金夹具）")
-	for chapter_id in ["street_corner", "market_lane"]:
+	for chapter_id in ["street_corner", "courtyard_dinner"]:
 		var week = Sim.new(Catalog.load_all(chapter_id))
 		var week_ok = week.catalog.errors.is_empty()
 		for day in range(1, 8):
@@ -798,7 +828,7 @@ func execute() -> void:
 			week_ok = week_ok and run_day(week)
 			if day < 7: week_ok = week_ok and week.continue_night().ok
 		expect(week_ok and week.reports.size() == 7 and week.last_report.rent_ok, "CHAPTER: %s 前七天自然现金流程可结算并缴租" % chapter_id)
-		if week_ok:
+		if week_ok and chapter_id == Catalog.DEFAULT_CHAPTER:
 			var rush = week.reports[5]
 			var preview = Sim.new(Catalog.load_all(chapter_id))
 			preview.day = 6
@@ -810,9 +840,7 @@ func execute() -> void:
 	rush_plan.start_day()
 	var clustered = rush_plan.arrival_plan.filter(func(visit): return int(visit.tick) >= 600 and int(visit.tick) < 1000)
 	expect(clustered.size() == roundi(rush_plan.arrival_plan.size() * 0.45), "EVENT: 首个午市 12:00–14:00 命中配置比例")
-	var second_chapter = Sim.new(Catalog.load_all("market_lane"))
-	expect(second_chapter.chapter.id == "market_lane" and second_chapter.menu == ["batch_snacks"] and float(second_chapter.chapter.common_guest_template.eat_seconds) == 5.0, "CHAPTER: 第二章使用独立初始菜谱、节奏和标识")
-	expect(not second_chapter.restore_state(Sim.new().export_state()).ok and Store.default_path("street_corner") != Store.default_path("market_lane"), "SAVE: 两个章节使用独立路径并拒绝串档")
+	verify_courtyard_layout()
 	var deterministic_a = Sim.new()
 	var deterministic_b = Sim.new()
 	run_day(deterministic_a)

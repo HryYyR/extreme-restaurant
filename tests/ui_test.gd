@@ -238,7 +238,7 @@ func execute() -> void:
 	for i in range(5): await process_frame
 	var start_bounds = title.start_button.get_global_rect()
 	expect(title.menu.visible and start_bounds.position.x >= 0 and start_bounds.end.x <= root.size.x and start_bounds.end.y <= root.size.y, "主界面章节入口完整显示在窗口内")
-	expect(title.chapter_buttons.market_lane.status.visible and title.chapter_buttons.market_lane.status.glyph == "lock", "主界面用锁图标表达第二章尚未解锁")
+	expect(title.chapter_buttons.courtyard_dinner.status.visible and title.chapter_buttons.courtyard_dinner.status.glyph == "lock", "主界面用锁图标表达第二章尚未解锁")
 	await shot("title")
 	title.queue_free()
 	await process_frame
@@ -565,6 +565,30 @@ func execute() -> void:
 		click(scene.world, scene.world.screen_point(Vector2(dest)))
 		expect(scene.modal_kind == item[1], "移位后仍可短按打开 " + item[0])
 		scene._close_modal()
+	var decoration = scene.sim.buy_decoration("meal_bell")
+	var decoration_cell = Vector2i(4, 7)
+	expect(decoration.ok and scene.sim.move_facility(decoration.facility_id, decoration_cell).ok, "可摆放范围装饰")
+	scene._refresh_all()
+	click(scene.world, scene.world.screen_point(Vector2(decoration_cell)))
+	await process_frame
+	await RenderingServer.frame_post_draw
+	expect(scene.ui.info_panel.visible and scene.world.selected_id == decoration.facility_id and not scene.world.drag_active and not scene.world.editing, "短按选中装饰进入详情")
+	var range_preview = scene.world.decor_preview
+	expect(range_preview.get("cells", {}).has(Vector2i(4, 8)) and range_preview.get("affected", []).any(func(fixture): return fixture.id == "table_1"), "选中的装饰高亮覆盖格和受影响餐桌")
+	await shot("selected_decoration")
+	scene._begin_move()
+	var move_preview = InputEventMouseMotion.new()
+	move_preview.position = scene.world.screen_point(Vector2(3, 8))
+	var moved_range := false
+	for frame in range(4):
+		await process_frame
+		scene.world._gui_input(move_preview)
+		await RenderingServer.frame_post_draw
+		var preview_key = scene.world.decor_preview_key
+		moved_range = scene.world.editing and preview_key.size() > 4 and bool(preview_key[4]) and preview_key[1] == [3, 8]
+		if moved_range: break
+	expect(moved_range, "移动时覆盖范围跟随预览位置")
+	scene._cancel_placement()
 	expect(scene.sim.restore_state(before_moves).ok, "还原联调前布局")
 	scene._refresh_all()
 	await drag_on_board(scene.world, scene.world.screen_point(Vector2(7, 8)), scene.world.screen_point(Vector2(4, 8)))

@@ -15,7 +15,7 @@ func check(ok: bool, description: String) -> void:
 		push_error(description)
 
 func _initialize() -> void:
-	for chapter in ["street_corner", "market_lane"]:
+	for chapter in ["street_corner", "courtyard_dinner"]:
 		check(Catalog.load_all(chapter).errors.is_empty(), "章节配置有效 " + chapter)
 	var sim = Sim.new()
 	if not sim.catalog.errors.is_empty():

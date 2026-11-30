@@ -5,15 +5,15 @@ const Store = preload("res://scripts/core/save_store.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
 const Style = preload("res://scripts/ui/style.gd")
 const NAME = "阿禾 · 前厅"
-const MERGE = "夜晚用左键按住一张餐桌，等它抬起后拖到同规格的桌上，再松手。两张单人桌合成双人桌，两张双人桌合成四人桌。"
-const EVENT_ENTRY = "重大事件预告会出现在前一份日报的「明日预告」。公告按钮会在事件生效期间的夜晚出现。点右上角红色的「重大事件」，查看生效日期、客流变化和限时任务。带奖励的公告会显示「确定并领取」。"
-const HOURS = "21:00 停止接待新客，00:00 解散店外队伍。店内客人会继续点餐、用餐和结账。最后一位客人离开后才出日报。"
+const MERGE = "夜晚左键按住餐桌，抬起后拖到同规格桌上松手。两张单人桌合成双人桌，两张双人桌合成四人桌。"
+const EVENT_ENTRY = "新事件会列在日报的「明日预告」。首晚会弹出公告，活动期间可点右上角「重大事件」。"
+const HOURS = "21:00 停止来客，00:00 解散店外队伍。店内继续服务，最后一位客人离店后出日报。"
 const REPORT_LINES = {
-	"ordering": "客人选好菜后还在等点单。点「在餐厅定位」，看看等得最久的桌离服务员有多远。",
-	"kitchen": "等餐主要卡在出餐口之前。点「在餐厅定位」，检查交单、灶台和厨师搬餐的路线。",
-	"delivery": "餐已经到了出餐口，客人还在等。点「在餐厅定位」，检查服务员取餐到客桌的路。",
-	"queue": "有人因为队伍满员或等到午夜而没能入座。点「在餐厅定位」看入口，左栏还会单独统计缺匹配餐桌的客人。",
-	"": "左边看客人的去向，右边找经营卡在哪一步。调整布局后，可以对照下一份日报。",
+	"ordering": "到「总览」点「在餐厅定位」，看点单积压的桌位。",
+	"kitchen": "等餐卡在出餐前。去「总览」定位厨房。",
+	"delivery": "菜已到出餐口。去「总览」定位送餐路线。",
+	"queue": "有人没能入座。去「总览」定位入口。",
+	"": "「总览」的圆环看客人去向，右侧看营业指标。",
 }
 
 var app
@@ -57,7 +57,9 @@ func start_visit() -> void:
 	report_lines.clear()
 	app.world.guide_camera_manual = false
 	if app.sim.phase == "NIGHT":
-		if not seen.has("tour") and (mode == "on" or (mode == "ask" and app.sim.day == 1)):
+		if app.sim.reservations.enabled():
+			night()
+		elif not seen.has("tour") and (mode == "on" or (mode == "ask" and app.sim.day == 1)):
 			_intro()
 		else:
 			night()
@@ -79,6 +81,7 @@ func replay() -> void:
 	app.world.guide_camera_manual = false
 	_persist()
 	if app.sim.phase == "REPORT": app._show_report()
+	elif app.sim.reservations.enabled(): _courtyard_welcome()
 	else: _intro(true)
 
 func _speaker() -> String:
@@ -129,7 +132,7 @@ func _intro(from_beginning := false) -> void:
 	app.world.guide_shot(_speaker_cell(), 1.55)
 	blocks_clock = true
 	if mode == "ask" or from_beginning:
-		_line("welcome", "老板，我是跑堂的阿禾。开店后，厨师和服务员会自己接单上菜。我先带你认两个柜台，再看看怎么合桌。")
+		_line("welcome", "老板，我是阿禾。开店后员工会自动接单上菜。先认柜台，再练合桌。")
 		bubble.add_choice("跟你看看", _accept, true)
 		bubble.add_choice("我自己逛", skip)
 	else:
@@ -147,10 +150,10 @@ func _counter(at_pass: bool) -> void:
 	var target = counter if at_pass else order
 	app.world.guide_shot((order + counter) * 0.5, 1.4, [target])
 	if at_pass:
-		_line("pass_counter", "这是出餐口。厨师把做好的菜放在这里，服务员再取餐送到客桌。")
+		_line("pass_counter", "这是出餐口。厨师在这里放菜，服务员取菜上桌。")
 		bubble.add_choice("记住了", _finish_tour, true)
 	else:
-		_line("order_counter", "这是订单口。服务员给客人点单后，会把订单送到这里，厨师从这里接单。")
+		_line("order_counter", "这是订单口。服务员送单过来，厨师在这里接单。")
 		bubble.add_choice("再看出餐口", _next_counter, true)
 	bubble.add_choice("跳过引导", skip)
 
@@ -169,7 +172,7 @@ func _finish_tour() -> void:
 
 func _show_open_prompt() -> void:
 	var dish = app.sim.recipes[app.sim.menu[0]]
-	_line("open", "今天的菜单上有%s，一锅出%d份。准备好了就点下方「开店」，我会带你看第一桌怎么点餐。" % [dish.name, dish.batch_yield], 12)
+	_line("open", "菜单有%s，一锅 %d 份。点下方「开店」。" % [dish.name, dish.batch_yield], 12)
 	_highlight(app.ui.open)
 
 func _practice_pair() -> Array:
@@ -191,7 +194,7 @@ func teach_tables(before_open := false) -> void:
 	opens_after_tables = before_open
 	var pair = _practice_pair()
 	if pair.is_empty():
-		_line("tables", MERGE + "\n合成需要留出桌面和走道。")
+		_line("tables", MERGE + "\n给合成后的桌椅留出通道。")
 	else:
 		var start = Grid.vec(pair[0].pos)
 		var target = Grid.vec(pair[1].pos)
@@ -199,15 +202,15 @@ func teach_tables(before_open := false) -> void:
 		var delta = start - target
 		var side = "右边" if delta.x > 0 else "左边"
 		if absf(delta.y) > absf(delta.x): side = "下方" if delta.y > 0 else "上方"
-		_line("tables", "同一组客人只坐人数相同的桌。用左键按住%s高亮的%s，等它抬起后拖到另一张高亮桌上，再松手。" % [side, Grid.table_label(Grid.table_size(pair[0]))])
+		_line("tables", "左键按住%s亮起的%s，抬起后拖到另一张亮桌上松手。几人一组就坐几人桌。" % [side, Grid.table_label(Grid.table_size(pair[0]))])
 	bubble.add_choice("稍后再试", _finish_tables)
 
 func table_merged(seats: int) -> void:
 	if stage != "tables": return
 	_mark("tables")
 	app.world.end_guide_shot()
-	var next = "两张双人桌还能合成 2×2 的四人桌。" if seats == 2 else "四人桌只接待四人组，记得保留单人桌和双人桌。"
-	_line("tables_done", "合成成功。%s\n%s。选中多人桌后可用右下角的拆分图标或按 %s。" % [next, _group_dates(), app.keys.text("split")])
+	var next = "两张双人桌还能合成四人桌。" if seats == 2 else "记得留几张单人桌和双人桌。"
+	_line("tables_done", "合成成功。%s 选中多人桌，点右下角拆分图标或按 %s。" % [next, app.keys.text("split")])
 	bubble.add_choice("继续", _finish_tables, true)
 
 func _finish_tables() -> void:
@@ -217,6 +220,9 @@ func _finish_tables() -> void:
 	if before_open: _show_open_prompt()
 
 func opened() -> void:
+	if app.sim.reservations.enabled():
+		clear_line()
+		return
 	if mode == "ask" and stage == "welcome":
 		skip()
 	else:
@@ -225,6 +231,7 @@ func opened() -> void:
 	order_id = 0
 
 func after_step() -> void:
+	if app.sim.reservations.enabled(): return
 	if mode != "on" or blocks_clock or app.modal_layer != null or seen.has("payment") or app.sim.phase != "DAY": return
 	var sim = app.sim
 	if not seen.has("guest"):
@@ -232,7 +239,7 @@ func after_step() -> void:
 			if guest.state in ["READY", "TAKING"]:
 				guest_id = guest.id
 				app.world.guide_shot(guest.pos, 1.38, [_fixture(guest.seat)])
-				_line("guest", "高亮这桌已经选好菜，正等服务员过去点单。点「查看客人」能看他选了什么，我先把营业计时停住。")
+				_line("guest", "这桌选好菜了，正在等点单。营业已暂停，可以点「查看客人」。")
 				blocks_clock = true
 				bubble.add_choice("查看客人", _inspect_guest, true)
 				bubble.add_choice("继续营业", finish_guest)
@@ -244,7 +251,7 @@ func after_step() -> void:
 					order_id = order.id
 					var worker = sim.staff[int(order.delivery_owner) - 1]
 					app.world.guide_shot(worker.pos, 1.36, [_fixture(order.seat)])
-					_line("delivery", "看正在端盘的服务员。他刚从出餐口取到菜，接下来会送到点这道菜的客桌。")
+					_line("delivery", "服务员从出餐口取到菜了，正要送上桌。")
 					break
 		else:
 			var order = sim.orders[order_id]
@@ -260,12 +267,12 @@ func after_step() -> void:
 		clear_line()
 		_mark("delivery")
 		_mark("payment")
-		_line("payment", "第一笔饭钱到账了。顶栏的「今日营收」记录今天赚了多少，金币是现在能花的余额。想暂停观察，可以按 %s。" % app.keys.text("pause"), 10)
+		_line("payment", "饭钱到账！顶栏的「今日收入」是当天进账，「持有金币」是可用余额。按 %s 暂停。" % app.keys.text("pause"), 10)
 		_highlight(app.ui.income_label)
 
 func _inspect_guest() -> void:
 	app._inspect("customer", str(guest_id))
-	_line("guest", "右侧信息框显示客人的状态和菜名。等餐时，这里还会显示剩余耐心。看完再继续营业。")
+	_line("guest", "右侧能看菜名和状态，等餐时还能看耐心。")
 	bubble.add_choice("继续营业", finish_guest, true)
 
 func finish_guest() -> void:
@@ -274,6 +281,9 @@ func finish_guest() -> void:
 		clear_line()
 
 func night() -> void:
+	if app.sim.reservations.enabled():
+		_courtyard_night()
+		return
 	if mode != "on" or app.sim.phase != "NIGHT" or last_night == app.sim.day: return
 	last_night = app.sim.day
 	clear_line()
@@ -285,10 +295,10 @@ func night() -> void:
 	var plot = sim.next_land_plot()
 	if not seen.has("rent") and int(rent.get("day", -1)) == sim.day:
 		_mark("rent")
-		_line("rent", "顶栏左边是下次房租。今天营业结束会扣 %d 金币，采购前记得留足。" % int(rent.amount), 9)
+		_line("rent", "营业结束要交 %d 金币房租。左上角可查，记得留足。" % int(rent.amount), 9)
 		_highlight(app.ui.rent_card)
 	elif not seen.has("major_event") and not app.major_notice.is_empty():
-		_line("major_event", "右上角红色的「重大事件」亮了。开店前点开「%s」，看看哪几天生效、客流怎么变。有奖励时，记得点公告底部领取。" % str(app.major_notice.name))
+		_line("major_event", "右上角可看「%s」。有奖励就点「确定并领取」。" % str(app.major_notice.name))
 		_highlight(app.ui.major_event)
 		bubble.add_choice("查看公告", app._show_major_event, true)
 		bubble.add_choice("稍后查看", clear_line)
@@ -306,32 +316,58 @@ func night() -> void:
 		var cell = Vector2((bounds.left + bounds.right) * 0.5, (bounds.top + bounds.bottom) * 0.5)
 		app.world.guide_shot(cell, 1.25, [cell])
 		_line("kitchen", _plot_text(plot), 10)
-	elif sim.day == 1 and sim.chapter.id == "market_lane" and not seen.has("market_lane"):
-		_mark("market_lane")
-		_line("market_lane", "这回咱们赶集。拼盘小食一锅四份，桌子翻得也快。开门时一起看看第一波客人。", 8)
 	elif not seen.has("reputation"):
 		for key in sim.chapter.upgrade_rules:
 			if sim.upgrade_status(key).ok:
 				_mark("reputation")
 				var cell = _fixture("cashier")
 				app.world.guide_shot(cell, 1.25, [cell])
-				_line("reputation", "点收银台，再选「招聘与改造」。桌位和员工都要花声望与金币。招聘与改造页会列出两种价格和下次房租，手头的钱也得留一份给房东。", 9)
+				_line("reputation", "收银台的「招聘与改造」花金币和声望。带锁的灰卡是下一项。", 9)
 				break
 
+func _courtyard_welcome() -> void:
+	_line("courtyard_booking", "点「预约」选早晚席，再选一道主菜。", 12)
+	_highlight(app.ui.reservations)
+	bubble.add_choice("安排预约", app._show_reservations, true)
+
+func _courtyard_night() -> void:
+	var sim = app.sim
+	if mode == "off" or sim.phase != "NIGHT" or last_night == sim.day: return
+	last_night = sim.day
+	clear_line()
+	if sim.day == 1 and not seen.has("courtyard_booking"):
+		_courtyard_welcome()
+		return
+	var tips = {
+		3: ["courtyard_supplies", "采购处已开。菜谱可先买进收藏，每晚限购一件。"],
+		4: ["courtyard_rear", "后翼包间可接四人桌。排宴席时，记得给员工留送餐通道。"],
+		7: ["courtyard_gallery", "展廊已开，默认可摆 %d 件。盲盒花金币，记得留房租。" % int(sim.chapter.initial_attributes.relic_slots)],
+		8: ["courtyard_dual", "今天可约两桌。收银台能加一个菜槽，东翼可用闪星扩建。"],
+		15: ["courtyard_menu", "采购处新到惠灵顿和布蕾。慢菜宜错峰，甜点会多占一会儿桌。"],
+		22: ["courtyard_finale", "压轴邀约已开放。第 24 天起可办，本章选一项。"],
+	}
+	if tips.has(sim.day) and courtyard_once(tips[sim.day][0]):
+		_line(tips[sim.day][0], tips[sim.day][1], 10)
+
+func courtyard_once(key: String) -> bool:
+	if mode == "off" or seen.has(key): return false
+	_mark(key)
+	return true
+
+func courtyard_booking_opened() -> bool:
+	if stage == "courtyard_booking": clear_line()
+	return courtyard_once("courtyard_booking")
+
 func _plot_text(plot: Dictionary) -> String:
-	var price = int(plot.star_cost)
-	var missing = price - int(app.sim.stars)
-	var message: String
-	match str(plot.id):
-		"purchase_annex": message = "花 %d 颗闪星打开采购小厅。采购处每晚到货菜谱和增益。" % price
-		"decor_studio": message = "花 %d 颗闪星开放装饰商店。店里也用闪星付款，装饰摆好后能照顾附近的餐桌、员工或灶台。" % price
-		"kitchen_extension": message = "花 %d 颗闪星扩开厨房，就多一口灶，也多一位厨师。" % price
-		"trophy_gallery": message = "花 %d 颗闪星可开放奖杯展廊和旁边的奖杯盲盒，还会送一座铜摆钟。" % price
-		"east_dining": message = "东边一开就多四张桌，花 %d 颗闪星。门口没坐上的客人，这回有地方请了。" % price
-		"south_dining": message = "南边还能添三张桌，花 %d 颗闪星。这回你来掌眼，端到最远那桌得走多远？" % price
-		_: message = "%s需要 %d 颗闪星。" % [plot.name, price]
-	if missing > 0: message += " 还差 %d 颗，攒够了再来。" % missing
-	return message
+	match str(plot.kind):
+		"purchase": return "解锁后可买菜谱和增益。"
+		"trophy": return "展廊开放后可用金币开盲盒。"
+		"decor": return "用闪星买装饰，摆放时会标出作用范围。"
+		"kitchen":
+			var stoves = plot.fixtures.filter(func(fixture): return fixture.type == "stove").size()
+			return "扩建厨房可添 %d 位厨师、%d 口灶。" % [int(plot.grant_chefs), stoves]
+		"tables": return "扩建客席后，给新桌留出送餐通道。"
+		_: return "扩建后可在新区域布置设施。"
 
 func plot_note(parent: Control, selected: String) -> void:
 	var plot = app.sim.next_land_plot()
@@ -345,7 +381,7 @@ func show_gallery() -> void:
 	app.world.guide_camera_manual = false
 	var shop = Vector2(app.sim.trophy_shop_cell())
 	app.world.guide_shot(shop, 1.25, [shop])
-	_line("gallery_gift", "展廊的盲盒可以用金币打开。今晚越开越贵，明晚恢复首箱价。开出的奖杯在右下角背包里，摆进展廊才会生效。")
+	_line("gallery_gift", "展廊默认可摆 %d 个奖杯，摆上才生效。" % int(app.sim.chapter.initial_attributes.relic_slots))
 	bubble.add_choice("查看奖杯盲盒", app._show_trophy_shop, true)
 	bubble.add_choice("稍后再看", clear_line)
 
@@ -359,7 +395,7 @@ func show_new_shop(id: String) -> void:
 	clear_line()
 	var cell = _fixture(id)
 	app.world.guide_shot(cell, 1.25, [cell])
-	var message = "采购小厅开门了。每晚可以用金币选购一件菜谱或增益。" if id == "slot" else "装饰商店开门了。用闪星买的装饰在建造背包里，摆放时会亮出效果范围。"
+	var message = "采购处开了，点柜台看今晚商品。" if id == "slot" else "装饰用闪星买。建造背包里可摆放，亮格标出范围。"
 	_line(flag, message)
 	if id == "slot":
 		bubble.add_choice("查看采购处", func(): app._show_purchase_page(), true)
@@ -370,15 +406,13 @@ func show_new_shop(id: String) -> void:
 func shop_opened(id: String) -> void:
 	var flag = "shop_slot" if id == "slot" else "decor_shop"
 	if stage == flag: clear_line()
-	if mode == "on":
-		_mark(flag)
-		if flag == "shop_slot": _mark("purchase")
+	if mode == "on": _mark(flag)
 
 func placement() -> void:
 	if mode != "on" or seen.has("placement"): return
 	_mark("placement")
 	clear_line()
-	_line("placement", "点击餐厅里的空格放置新设施，给座位和柜台留出通路。暂时不用的设施，可以在右下角「建造」背包里找回。", 8)
+	_line("placement", "点地图空位放下设施，记得留通道。收起的设施可在建造背包找回。", 8)
 
 func event_opened() -> void:
 	if stage == "major_event": clear_line()
@@ -388,26 +422,35 @@ func build_opened() -> void:
 	if mode != "on" or seen.has("build_catalog"): return
 	_mark("build_catalog")
 	if stage.is_empty():
-		_line("build", "在下方选物件，再到地图上放置。选中场景里的设施时，可以用右下角的图标移动、旋转或收起。", 9)
+		_line("build", "在下方选物件，点地图放置。隔墙可用左键拖铺。", 9)
 
 func _build_text() -> String:
-	return "夜晚点右下角的锤子，或按 %s 打开底部建造目录。按类别找物件，选中后点地图放置。隔墙可以拖成一排。按 Esc 取消当前操作，再按 Esc 关闭目录。" % app.keys.text("build")
-
-func _group_dates() -> String:
-	var dates: Array[String] = []
-	for group in app.sim.chapter.guest_groups:
-		dates.append("%d 人组从第 %d 天来店" % [int(group.size), int(group.from_day)])
-	return "，".join(dates)
+	return "夜晚点锤子或按 %s 打开建造。选物件后点地图放置，隔墙可左键拖铺。Esc 取消布置或关闭目录。" % app.keys.text("build")
 
 func populate_handbook(parent: VBoxContainer) -> void:
+	var groups: Array[String] = []
+	for group in app.sim.chapter.guest_groups:
+		groups.append("%d 人组从第 %d 天起到店。" % [int(group.size), int(group.from_day)])
+	var split = "选中多人桌，点右下角拆分图标或按 %s。" % app.keys.text("split")
+	var slots = int(app.sim.chapter.initial_attributes.relic_slots)
 	var sections = [
-		["合桌与客人组", MERGE + "\n" + _group_dates() + "。客人组只坐人数相同的桌，店里没有对应的桌就会离开。\n选中多人桌后，点右下角的拆分图标或按 %s，可以逐级拆回。" % app.keys.text("split")],
+		["合桌与客人组", MERGE + "\n" + "".join(groups) + "几人一组就坐几人桌。多人组缺对应桌型会离开。" + split],
 		["重大事件", EVENT_ENTRY],
-		["采购处", "点击柜台查看今夜商品。每天可用金币选购一件，菜谱永久收藏，增益按标明的天数生效。"],
-		["奖杯盲盒", "解锁奖杯展廊后，晚上用金币开盲盒。次日恢复首箱价，越晚、累计开箱越多，高品质越容易出现。奖杯摆进展廊后生效。"],
-		["建造和布置", _build_text() + "\n选中设施后，右下角会显示可用工具。把鼠标停在图标上可查看名称。也可以按 %s 旋转。" % app.keys.text("rotate")],
-		["营业与复盘", "服务员点单后送到订单口，厨师做好后放到出餐口，服务员再取餐上桌。\n" + HOURS + "\n日报的「在餐厅定位」会标出瓶颈。缺匹配餐桌时，先按客组人数调整桌型。"],
+		["采购处", "夜晚用金币买菜谱或增益，每天只买一件，次夜换货。"],
+		["奖杯盲盒", "夜晚用金币开箱，当晚越开越贵，次夜恢复首箱价。天数和累计开箱数越高，越容易出高品质。"],
+		["奖杯展廊", "右下角打开「奖杯背包」。展廊默认可摆 %d 个奖杯，摆上才生效。" % slots],
+		["建造和布置", _build_text() + "\n设施工具在右下角，悬停图标看名称。采购处、奖杯盲盒和装饰商店也能长按拖动。"],
+		["营业与复盘", HOURS + "\n日报「总览」的圆环显示客人去向，有瓶颈时可点「在餐厅定位」。"],
 	]
+	if app.sim.reservations.enabled():
+		sections = [
+			["预约排房", "开店前选日期、早晚席和上架主菜。空档能接散客，预约档到点留位。"],
+			["菜单和履约", "换掉预约主菜前，先改约或撤单。齐上订单会等菜齐再送，慢菜同档容易排满灶台。"],
+			["剧院和专栏", "日报看邀约和补试进度。第 22 天起可选压轴宴席。"],
+			["采购处", "每天可购一件，菜谱能直接收入收藏。"],
+			["合桌与客人组", MERGE],
+			["营业与复盘", HOURS + "\n「预约」页查看逐桌履约结果。"],
+		]
 	for section in sections:
 		var heading = Style.text(section[0], 18, Style.GOLD)
 		parent.add_child(heading)
@@ -417,11 +460,14 @@ func inline_note(parent: Control, key: String, message: String) -> void:
 	if mode != "on" or seen.has(key): return
 	_mark(key)
 	var note = Bubble.new()
+	note.name = "GuideNote_" + key
 	parent.add_child(note)
 	note.set_line(NAME, message, "waiter")
 
 func report_text(report: Dictionary, forecast: String) -> String:
 	clear_line()
+	if app.sim.reservations.enabled():
+		return "日报「预约」页能看哪桌迟到、达到什么品质，以及加了多少金币。" if courtyard_once("courtyard_report") else ""
 	if mode != "on": return ""
 	if report_day != int(report.day):
 		report_day = int(report.day)
@@ -431,9 +477,9 @@ func report_text(report: Dictionary, forecast: String) -> String:
 		report_lines.append(REPORT_LINES.get(focus, REPORT_LINES[""]))
 		if not focus.is_empty(): _mark("report_focus")
 	if not seen.has("report"):
-		report_lines.append("零拒客、等餐无扣分也无超时、午夜前完餐人数比例达标。三个目标各值一颗闪星。")
+		report_lines.append("零拒客、等餐无扣分且无超时、午夜前完餐达标，各得 1 颗闪星。")
 		_mark("report")
 	if not forecast.is_empty() and not seen.has("rush"):
-		report_lines.append("看「明日预告」里的客流高峰，确认哪段时间会集中来客。开店前，左上角也会显示时段。")
+		report_lines.append("「明日预告」有客流高峰，次夜左上角也能看。")
 		_mark("rush")
 	return "\n".join(report_lines)

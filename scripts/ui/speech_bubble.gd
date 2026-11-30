@@ -26,7 +26,9 @@ func _init() -> void:
 	tail.color = PAPER
 	add_child(tail)
 	tail.hide()
-	set_process(false)
+
+func _ready() -> void:
+	set_process(anchor.is_valid())
 
 func set_line(speaker: String, message: String, portrait := "") -> void:
 	var header = HBoxContainer.new()

@@ -102,7 +102,9 @@ func _select_day(index: int) -> void:
 	panel.name = "ArchivedReport"
 	detail.add_child(panel)
 	var previous = reports[index - 1] if index > 0 else {}
-	panel.populate(reports[index], previous, catalog, [], "", true)
+	var notices: Array[String] = []
+	notices.assign(reports[index].get("story_notices", []))
+	panel.populate(reports[index], previous, catalog, notices, "", true)
 
 func _refresh_value() -> void:
 	value.text = Trend.format_value(Trend.sample(reports[day_index], metric), metric)

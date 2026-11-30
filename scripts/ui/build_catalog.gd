@@ -234,4 +234,3 @@ class Thumbnail extends Control:
 					draw_rect(Rect2(x,-17,8,34), Color("bc9569"))
 					draw_line(Vector2(x+2,-12), Vector2(x+2,13), Color("9c7752"), 1)
 				draw_rect(Rect2(-28,-19,56,5), Color("e0bd8d"))
-

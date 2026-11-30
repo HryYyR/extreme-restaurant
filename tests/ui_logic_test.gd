@@ -2,6 +2,8 @@ extends SceneTree
 
 const Grid = preload("res://scripts/core/layout.gd")
 const Sim = preload("res://scripts/core/simulation.gd")
+const Trophies = preload("res://scripts/core/trophies.gd")
+const InspectorBonuses = preload("res://scripts/ui/inspector_bonuses.gd")
 const Store = preload("res://scripts/core/save_store.gd")
 const Progress = preload("res://scripts/core/chapter_progress.gd")
 var passed = 0
@@ -24,6 +26,72 @@ func expect(value: bool, label: String) -> void:
 
 func _initialize() -> void:
 	call_deferred("execute")
+
+func verify_inspector_bonuses(scene) -> void:
+	var covered := {}
+	for effects in InspectorBonuses.EFFECTS_BY_TARGET.values():
+		for effect in effects: covered[effect] = true
+	expect(Trophies.EFFECTS.keys().all(func(effect): return covered.has(effect)), "每类奖杯效果都有对应的详情入口")
+
+	var sim = Sim.new()
+	sim.day = 5
+	sim.stars = 4
+	expect(sim.unlock_land_plot("purchase_annex").ok and sim.unlock_land_plot("trophy_gallery").ok, "容量测试可开放奖杯展廊")
+	sim.store_facility("trophy_bronze_clock")
+	for relic in ["arc_shelf", "brick_pot", "stout_cart"]:
+		sim._add_trophy(relic)
+		var id = "trophy_" + relic
+		var cells = sim.trophy_placement_cells(id)
+		expect(not cells.is_empty() and sim.move_facility(id, cells.keys().front()).ok, "可展示容量奖杯 " + relic)
+	scene.sim = sim
+	scene.world.sim = sim
+	scene._refresh_all()
+
+	scene._inspect("facility", "pass")
+	expect(scene.ui.info_bonuses.summary.text == "出餐口餐位 22 份（+6）", "夜间出餐口显示基础餐位加上奖杯容量")
+	scene._inspect("facility", "stove_1")
+	expect(scene.ui.info_bonuses.summary.text == "灶台备餐位 10 份（+2）", "灶台显示实际备餐容量")
+	scene._inspect("preview", "preview_chef_0")
+	expect(scene.ui.info_bonuses.summary.text == "单次搬运上限 6 份（+2）", "开店前厨师显示单次搬运上限")
+	expect(sim.start_day().ok and sim.pass_capacity == 22 and sim.stove_capacity == 10 and sim.chef_carry_limit == 6, "详情容量和实际营业上限一致")
+	var chef = sim.staff.filter(func(worker): return worker.role == "chef").front()
+	scene._inspect("staff", str(chef.id))
+	expect(scene.ui.info_bonuses.summary.text == "单次搬运上限 6 份（+2）", "营业中的厨师显示同一搬运上限")
+
+func verify_courtyard_week(app) -> void:
+	var used_front := false
+	var used_courtyard := false
+	var used_private := false
+	for date in range(1, 8):
+		var before = app.sim.gold
+		var rent = app.sim.next_rent()
+		app.ui.open.pressed.emit()
+		if app.sim.phase != "DAY":
+			expect(false, "COURTYARD: 第 %d 天可点开店" % date)
+			return
+		var guard = 0
+		while app.sim.phase == "DAY" and guard < 16000:
+			app.sim.step()
+			guard += 1
+		await process_frame
+		await process_frame
+		if app.modal_kind != "report" or app.sim.reports.size() != date:
+			expect(false, "COURTYARD: 第 %d 天生成日报" % date)
+			return
+		for guest in app.sim.customers.values():
+			if guest.terminal != "S": continue
+			if guest.seat == "table_5": used_courtyard = true
+			elif guest.seat == "courtyard_private_table": used_private = true
+			elif guest.seat.begins_with("table_"): used_front = true
+		if date == 7:
+			var report = app.sim.last_report
+			expect(report.rent_ok and report.result == "CONTINUE" and int(rent.day) == 7 and int(report.rent_amount) == int(rent.amount) and app.sim.gold == before + int(report.income) - int(report.rent_amount), "COURTYARD: 七份日报生成，第 7 天正常扣租并可继续")
+		var next = app.modal_layer.find_children("*", "Button", true, false).filter(func(button): return button.text == "进入第 %d 天夜晚" % (date + 1))
+		if next.size() != 1:
+			expect(false, "COURTYARD: 日报可进入第 %d 天夜晚" % (date + 1))
+			return
+		next[0].pressed.emit()
+	expect(used_front and used_courtyard and used_private and app.sim.day == 8 and app.sim.phase == "NIGHT", "COURTYARD: 前厅、隔间和后翼都有实际完餐，缴租后进入第 8 天")
 
 func execute() -> void:
 	var lots = Sim.new()
@@ -119,7 +187,7 @@ func execute() -> void:
 	scene.sim.grant_buff("high_heat",2)
 	scene.sim.grant_buff("five_star_service",2)
 	scene._inspect("facility","stove_1")
-	expect(scene.ui.info_body.text.contains("出餐口") and scene.ui.info_body.text.contains("(+20%)") and scene.ui.info_body.text.contains("大火收汁"),"灶台详情显示基础效率与增益说明")
+	expect(scene.ui.info_body.text.contains("出餐口") and scene.ui.info_bonuses.summary.text.contains("烹饪速率 +20%") and scene.ui.info_bonuses.summary.tooltip_text.contains("大火收汁"), "灶台显示采购增益数值，悬停可看来源")
 	scene.ui.info_panel.hide()
 	expect(scene.service_feedback.amounts.get(scene.ui.gold_label) == 600 and scene.service_feedback.amounts.get(scene.ui.rep_label) == 0,"夜晚金币余额与当前声望不归零")
 	var avatar_id = ""
@@ -179,7 +247,7 @@ func execute() -> void:
 	scene.world._sync_actors()
 	expect(scene.world.actor_cells["g_5000"].x < scene.world.street.bounds.position.x, "立即获得座位的客人仍从街道步入")
 	scene._inspect("customer","5000")
-	expect(scene.ui.guest_profile.dish.text == "尚未选菜" and scene.ui.guest_profile.trait_label.text.contains("(+25%)") and scene.ui.guest_profile.trait_label.text.contains("5 星服务"),"客人详情显示菜名与耐心增益")
+	expect(scene.ui.guest_profile.dish.text == "尚未选菜" and scene.ui.info_bonuses.summary.text.contains("等餐耐心 +25%") and scene.ui.info_bonuses.summary.tooltip_text.contains("5 星服务"), "客人详情显示菜名与耐心增益")
 	scene.ui.info_panel.hide()
 	scene.sim._terminal(scene.sim.customers[5000],"Q")
 	scene._toggle_fast()
@@ -229,6 +297,7 @@ func execute() -> void:
 	scene._refresh_all()
 	scene._advance_major_event_popup(4.0)
 	expect(scene.modal_layer == null, "EVENT: 看过的公告不重复弹出")
+	verify_inspector_bonuses(scene)
 	scene.queue_free()
 	await process_frame
 	Store.write_checkpoint({"completed": []}, Progress.path(true))
@@ -237,9 +306,9 @@ func execute() -> void:
 	root.add_child(title)
 	await process_frame
 	expect(title.menu.visible and title.chapter_buttons.size() == 2, "TITLE: 主界面提供两个章节")
-	title.chapter_buttons.market_lane.button.pressed.emit()
+	title.chapter_buttons.courtyard_dinner.button.pressed.emit()
 	title.start_button.pressed.emit()
-	expect(title.game == null and title.start_button.disabled and title.chapter_buttons.market_lane.status.glyph == "lock", "TITLE: 首次打开时第二章显示锁定，无法从开始入口进入")
+	expect(title.game == null and title.start_button.disabled and title.chapter_buttons.courtyard_dinner.status.glyph == "lock", "TITLE: 首次打开时第二章显示锁定，无法从开始入口进入")
 	title.chapter_buttons.street_corner.button.pressed.emit()
 	title.start_button.pressed.emit()
 	var first = title.game
@@ -251,7 +320,7 @@ func execute() -> void:
 	expect(first.sim.last_report.result == "LOSE", "TITLE: 最终房租未缴清，产生失败结算")
 	first._return_to_title()
 	for i in range(2): await process_frame
-	expect(title._chapter_locked("market_lane"), "TITLE: 第一章失败无法解锁下一章")
+	expect(title._chapter_locked("courtyard_dinner"), "TITLE: 第一章失败无法解锁下一章")
 	title.start_button.pressed.emit()
 	first = title.game
 	first._restart_run(123456)
@@ -266,12 +335,13 @@ func execute() -> void:
 	if return_buttons.size() == 1: return_buttons[0].pressed.emit()
 	else: first._return_to_title()
 	for i in range(2): await process_frame
-	expect(title.selected_chapter == "market_lane" and not title.start_button.disabled and title.chapter_buttons.street_corner.status.glyph == "check", "TITLE: 返回主界面默认选中刚解锁的下一章")
+	expect(title.selected_chapter == "courtyard_dinner" and not title.start_button.disabled and title.chapter_buttons.street_corner.status.glyph == "check", "TITLE: 返回主界面默认选中刚解锁的下一章")
 	title.start_button.pressed.emit()
-	expect(title.game.sim.chapter.id == "market_lane" and title.game.sim.menu == ["batch_snacks"], "TITLE: 选择第二章会载入第二章的配置和菜谱")
+	expect(title.game.sim.chapter.id == "courtyard_dinner" and title.game.sim.menu == ["courtyard_seabass", "courtyard_risotto"], "TITLE: 选择庭院晚宴载入专属配置和菜谱")
 	title.game._restart_run(123456)
+	await verify_courtyard_week(title.game)
 	title.game.sim.gold = 761
-	var market_save = str(title.game.save_path)
+	var courtyard_save = str(title.game.save_path)
 	title.game._return_to_title()
 	for i in range(2): await process_frame
 	expect(title.menu.visible and title.start_button.text.begins_with("继续经营"), "TITLE: 设置返回主界面后显示本章节继续入口")
@@ -281,11 +351,11 @@ func execute() -> void:
 	for i in range(2): await process_frame
 	title.chapter_buttons.street_corner.button.pressed.emit()
 	title.start_button.pressed.emit()
-	expect(title.game.sim.chapter.id == "street_corner" and title.game.save_path != market_save and title.game.sim.gold != 761, "TITLE: 切回第一章使用另一份存档")
+	expect(title.game.sim.chapter.id == "street_corner" and title.game.save_path != courtyard_save and title.game.sim.gold != 761, "TITLE: 切回第一章使用另一份存档")
 	title.game._restart_run(123456)
 	title.game._return_to_title()
 	for i in range(2): await process_frame
-	expect(not title._chapter_locked("market_lane"), "TITLE: 重开第一章不会撤销已经获得的解锁")
+	expect(not title._chapter_locked("courtyard_dinner"), "TITLE: 重开第一章不会撤销已经获得的解锁")
 	var data = {"passed":passed,"failed":failed,"cases":cases}
 	var file = FileAccess.open("res://.local/bugcheck_ui_logic_results.json",FileAccess.WRITE)
 	file.store_string(JSON.stringify(data,"\t"))

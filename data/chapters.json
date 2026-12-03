@@ -3,13 +3,5 @@
     "id": "street_corner",
     "name": "街角试营业",
     "summary": "家常饭 · 渐进扩建"
-  },
-  {
-    "id": "courtyard_dinner",
-    "name": "庭院晚宴",
-    "summary": "高端西餐 · 庭院隔间",
-    "config": "res://data/chapters/courtyard_dinner.json",
-    "recipes": "res://data/chapters/courtyard_recipes.json",
-    "guests": "res://data/chapters/courtyard_guests.json"
   }
 ]

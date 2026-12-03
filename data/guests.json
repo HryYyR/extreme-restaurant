@@ -3,7 +3,7 @@
     "id": "normal",
     "name": "街坊客人",
     "rarity": "normal",
-    "pool_weight": 46,
+    "pool_weight": 38,
     "type_payment_multiplier": 1,
     "base_reputation": 1
   },
@@ -49,6 +49,17 @@
     "base_reputation": 1,
     "choose_time_multiplier": 1.08,
     "eat_time_multiplier": 1.12
+  },
+  {
+    "id": "senior",
+    "name": "老年食客",
+    "rarity": "normal",
+    "pool_weight": 8,
+    "type_payment_multiplier": 1,
+    "base_reputation": 1,
+    "choose_time_multiplier": 1.1,
+    "eat_time_multiplier": 1.15,
+    "food_max_multiplier": 1.12
   },
   {
     "id": "blogger",

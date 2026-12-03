@@ -107,6 +107,14 @@ func run() -> void:
 		quit(1)
 		return
 	await preview("merge-done")
+	var select := InputEventMouseButton.new()
+	select.button_index = MOUSE_BUTTON_LEFT
+	select.position = app.world.screen_point(Grid.vec(Grid.find(app.sim.layout, target_id).pos))
+	select.pressed = true
+	app.world._gui_input(select)
+	select.pressed = false
+	app.world._gui_input(select)
+	check(app.world.selected_id == target_id and app.ui.info_panel.visible, "单击合成桌才打开详情和拆分工具")
 	app._split_selection()
 	check(Grid.table_size(Grid.find(app.sim.layout, target_id)) == 1, "可在开店前拆回单人桌")
 	check(choice(guide.bubble, "继续") and guide.stage == "open" and app.world.zoom == 1.0, "合桌课结束后回到原视野并提示开店")
@@ -171,7 +179,9 @@ func run() -> void:
 	app._show_report()
 	check(app.modal_layer.find_child("ReportGuide", true, false) != null, "返回同一份日报仍可读讲解")
 	app._continue_night()
-	check(guide.stage == "reputation" or not app.sim.upgrade_status("tables").ok, "确有可购买的升级时提示声望")
+	check(app.sim.day == 2 and guide.stage == "guest_affinity" and app.ui.guest_affinity.visible, "第 2 天开放客群入口并讲解")
+	check(choice(guide.bubble, "看看客群") and app.modal_kind == "guest_affinity" and has_visible_text(app.modal_layer, "当前菜单"), "引导能打开真实客群面板及菜单适配")
+	app._close_modal()
 	guide.clear_line()
 	app.sim.day = 3
 	app.sim.stars = 0

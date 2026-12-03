@@ -64,23 +64,37 @@ func set_visual(kind: String) -> void:
 	if visual_key == kind: return
 	visual_key = kind
 	animation_dirty = true
-	if manifest == null:
-		var data = JSON.parse_string(FileAccess.get_file_as_string("res://assets/skins.json"))
-		manifest = data if data is Dictionary else {}
-	var entry = manifest.get(kind, "") if manifest is Dictionary else ""
-	var custom = str(entry.get("frames", "")) if entry is Dictionary else str(entry)
+	var entry = _skin(kind)
 	animation_map = entry.get("animation_map", {}).duplicate() if entry is Dictionary else {}
 	sprite_base_scale = float(entry.get("scale", 1.55)) if entry is Dictionary else 1.55
 	var offset = entry.get("offset", [0, -6]) if entry is Dictionary else [0, -6]
 	sprite_base_offset = Vector2(float(offset[0]), float(offset[1]))
 	_apply_sprite_geometry()
+	sprite.sprite_frames = _frames(kind, entry)
+
+static func _skin(kind: String) -> Variant:
+	if manifest == null:
+		var data = JSON.parse_string(FileAccess.get_file_as_string("res://assets/skins.json"))
+		manifest = data if data is Dictionary else {}
+	return manifest.get(kind, "")
+
+static func _frames(kind: String, entry: Variant) -> SpriteFrames:
+	var custom = str(entry.get("frames", "")) if entry is Dictionary else str(entry)
 	if not custom.is_empty() and ResourceLoader.exists(custom):
 		var resource = load(custom)
-		if resource is SpriteFrames:
-			sprite.sprite_frames = resource
-			return
+		if resource is SpriteFrames: return resource
 	if not frame_cache.has(kind): frame_cache[kind] = _make_frames(kind)
-	sprite.sprite_frames = frame_cache[kind]
+	return frame_cache[kind]
+
+static func portrait(kind: String) -> Texture2D:
+	var entry = _skin(kind)
+	var frames = _frames(kind, entry)
+	var idle = str(entry.get("animation_map", {}).get("idle", "idle")) if entry is Dictionary else "idle"
+	if frames.has_animation(idle) and frames.get_frame_count(idle) > 0:
+		return frames.get_frame_texture(idle, 0)
+	for animation in frames.get_animation_names():
+		if frames.get_frame_count(animation) > 0: return frames.get_frame_texture(animation, 0)
+	return null
 
 func present(action: String, state_label: String = "", amount: float = -1.0, carrying: bool = false, name_tag: String = "") -> void:
 	var new_action = action != current_action or animation_dirty
@@ -180,11 +194,7 @@ static func _make_frames(kind: String) -> SpriteFrames:
 	var frames = SpriteFrames.new()
 	frames.remove_animation("default")
 	var clothes = {"chef": "70866c", "waiter": "c47750", "normal": "5d88a1", "commuter": "526887", "student": "6e9a86", "shopkeeper": "9471a4", "market_visitor": "c78262", "blogger": "b07798", "big_eater": "b79056", "freeloader": "768476", "elder": "737e9b", "thug": "825568"}
-	clothes.merge({
-		"courtyard_guest": "687f84", "courtyard_theater": "625a87", "courtyard_anniversary": "ac697d",
-		"courtyard_business": "414c6a", "courtyard_connoisseur": "748653",
-		"courtyard_host": "955166", "courtyard_writer": "536c83"
-	})
+	clothes.senior = "9a7884"
 	var shirt = Color(clothes.get(kind, "5d88a1"))
 	var actions = ["idle", "walk", "cook", "order", "carry", "eat"]
 	if kind == "waiter": actions.append("wave")
@@ -219,7 +229,28 @@ static func _make_frames(kind: String) -> SpriteFrames:
 				_rect(img, Rect2i(4, 2 + bob, 8, 2), Color("c8cbba"))
 			elif kind == "blogger":
 				_rect(img, Rect2i(3, 14, 4, 3), Color("323c39"))
+			_guest_outfit(img, kind, bob)
 			if action == "cook" or action == "eat":
 				_rect(img, Rect2i(11, 9 + i % 2, 4, 2), skin)
 			frames.add_frame(action, ImageTexture.create_from_image(img))
 	return frames
+
+static func _guest_outfit(image: Image, kind: String, bob: int) -> void:
+	match kind:
+		"student":
+			_rect(image, Rect2i(2, 10 + bob, 4, 8), Color("ad7656"))
+			_rect(image, Rect2i(5, 10 + bob, 1, 8), Color("e4ae69"))
+			_rect(image, Rect2i(4, 2 + bob, 9, 3), Color("354f4d"))
+			_rect(image, Rect2i(11, 4 + bob, 3, 1), Color("4c7771"))
+		"commuter":
+			_rect(image, Rect2i(7, 10 + bob, 5, 3), Color("ede1cf"))
+			_rect(image, Rect2i(9, 11 + bob, 2, 5), Color("9c5360"))
+			_rect(image, Rect2i(2, 15 + bob, 4, 4), Color("463943"))
+		"normal":
+			_rect(image, Rect2i(4, 10 + bob, 9, 2), Color("ddb673"))
+			_rect(image, Rect2i(6, 12 + bob, 2, 4), Color("bb8855"))
+		"senior":
+			_rect(image, Rect2i(4, 2 + bob, 9, 3), Color("d0cec9"))
+			_rect(image, Rect2i(8, 6 + bob, 5, 1), Color("534954"))
+			_rect(image, Rect2i(9, 10 + bob, 1, 9), Color("dfb9a0"))
+			_rect(image, Rect2i(6, 13 + bob, 2, 2), Color("725664"))

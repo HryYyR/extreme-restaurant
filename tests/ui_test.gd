@@ -154,7 +154,9 @@ func verify_building(scene) -> void:
 	expect(scene.world.editing and scene.world.selected_id == spare_id and scene.modal_layer == null and catalog.visible, "选中背包物块后进入场景放置模式")
 	click(scene.world, scene.world.screen_point(anchor))
 	expect(Grid.placed(Grid.find(scene.sim.layout, spare_id)) and scene.sim.stored_facilities("table").is_empty(), "场景成功放下选中的双人桌并从背包移出")
+	click(scene.world, scene.world.screen_point(anchor))
 	press_key(KEY_BACKSPACE)
+	expect(not Grid.placed(Grid.find(scene.sim.layout, spare_id)), "单击已放下的双人桌后可再次收起")
 	click_control(catalog.category_buttons.wall)
 	await process_frame
 	var wall_button = catalog.find_child("BuildWall", true, false)
@@ -220,7 +222,7 @@ func verify_major_notice(scene) -> void:
 	scene._show_major_event()
 	expect(scene.modal_layer.find_child("ConfirmMajorEvent", true, false).text == "确定", "再次查看已领取公告不再显示领取按钮")
 	scene._dismiss_modal()
-	for item in [[11, "地痞出没"], [13, "团餐预约"], [15, "食品安全检查"], [16, "恶劣天气"], [24, "街区品鉴"]]:
+	for item in [[11, "地痞出没"], [13, "团客高峰"], [15, "食品安全检查"], [17, "恶劣天气"], [22, "街区品鉴"]]:
 		scene.sim.day = item[0]
 		scene._refresh_all()
 		scene._show_major_event()
@@ -238,7 +240,7 @@ func execute() -> void:
 	for i in range(5): await process_frame
 	var start_bounds = title.start_button.get_global_rect()
 	expect(title.menu.visible and start_bounds.position.x >= 0 and start_bounds.end.x <= root.size.x and start_bounds.end.y <= root.size.y, "主界面章节入口完整显示在窗口内")
-	expect(title.chapter_buttons.courtyard_dinner.status.visible and title.chapter_buttons.courtyard_dinner.status.glyph == "lock", "主界面用锁图标表达第二章尚未解锁")
+	expect(title.chapter_buttons.keys() == ["street_corner"], "主界面显示当前登记的街角食堂")
 	await shot("title")
 	title.queue_free()
 	await process_frame
@@ -293,6 +295,7 @@ func execute() -> void:
 	await RenderingServer.frame_post_draw
 	var waiter_moved = Grid.vec(scene.sim.layout.waiter_starts[0]) == Vector2(waiter_cell) and waiter.position.is_equal_approx(scene.world.screen_point(Vector2(waiter_cell)))
 	expect(waiter_drag.picked == "preview_waiter_0" and waiter_drag.armed and waiter_moved, "鼠标拖动服务员后，夜晚角色显示在新站位")
+	expect(not scene.ui.info_panel.visible and scene.world.selected_id.is_empty(), "拖放员工后没有选中或弹出详情")
 	var chef = scene.world.actors.preview_chef_0
 	click(scene.world, chef.position)
 	await process_frame
@@ -594,6 +597,7 @@ func execute() -> void:
 	await drag_on_board(scene.world, scene.world.screen_point(Vector2(7, 8)), scene.world.screen_point(Vector2(4, 8)))
 	var first_pair = Grid.find(scene.sim.layout, "table_1")
 	expect(Grid.table_size(first_pair) == 2 and scene.ui.toast_label.text.contains("合成双人桌"), "原生鼠标长按拖桌可合成双人桌")
+	expect(not scene.ui.info_panel.visible and scene.world.selected_id.is_empty(), "拖放合桌后没有选中或弹出详情")
 	scene.ui.info_panel.hide()
 	await drag_on_board(scene.world, scene.world.screen_point(Vector2(4, 10)), scene.world.screen_point(Vector2(10, 8)))
 	var second_pair = Grid.find(scene.sim.layout, "table_3")

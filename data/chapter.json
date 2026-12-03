@@ -1,6 +1,6 @@
 {
   "id": "street_corner",
-  "config_version": "0.9.0",
+  "config_version": "0.9.1",
   "title": "街角食堂",
   "subtitle": "第一章 · 从一碗家常饭开始",
   "chapter_days": 28,
@@ -35,6 +35,42 @@
   "guest_groups": [
     { "size": 2, "from_day": 2, "share": 0.12 },
     { "size": 4, "from_day": 5, "share": 0.08 }
+  ],
+  "guest_cohorts": [
+    {
+      "id": "students", "name": "学生", "color": "#a6d7a0", "portrait": "student",
+      "members": ["student"], "rare_guests": ["big_eater"],
+      "budget_min": 17, "budget_max": 25, "service_seconds": 31, "quality_target": 1.0,
+      "favorite_dishes": ["starter_rice", "batch_snacks"],
+      "weights": { "price": 2, "speed": 1, "quality": 1, "taste": 3 }
+    },
+    {
+      "id": "commuters", "name": "上班族", "color": "#a2bedc", "portrait": "commuter",
+      "members": ["commuter"], "rare_guests": ["blogger"],
+      "budget_min": 26, "budget_max": 39, "service_seconds": 22, "quality_target": 1.0,
+      "favorite_dishes": ["quick_noodles"],
+      "weights": { "price": 1, "speed": 3, "quality": 1, "taste": 3 }
+    },
+    {
+      "id": "neighbors", "name": "街坊", "color": "#f1bf84", "portrait": "normal",
+      "members": ["normal", "shopkeeper", "market_visitor"], "rare_guests": ["freeloader"],
+      "budget_min": 24, "budget_max": 55, "service_seconds": 29, "quality_target": 1.05,
+      "favorite_dishes": ["rice_bowl", "stew_pot"],
+      "weights": { "price": 2, "speed": 1, "quality": 2, "taste": 3 }
+    },
+    {
+      "id": "seniors", "name": "老年客", "color": "#d1bce8", "portrait": "senior",
+      "members": ["senior"], "rare_guests": ["elder"],
+      "budget_min": 33, "budget_max": 86, "service_seconds": 38, "quality_target": 1.25,
+      "favorite_dishes": ["stew_pot", "chef_plate", "premium_course"],
+      "weights": { "price": 2, "speed": 1, "quality": 3, "taste": 3 }
+    }
+  ],
+  "guest_affinity_growth": [
+    { "from_day": 1, "rate": 0.15 },
+    { "from_day": 8, "rate": 0.22 },
+    { "from_day": 15, "rate": 0.29 },
+    { "from_day": 22, "rate": 0.36 }
   ],
   "common_guest_template": {
     "payment_multiplier": 1,
@@ -141,7 +177,7 @@
   },
   "calendar": [
     {
-      "day": 6,
+      "day": 5,
       "event": "lunch_rush"
     },
     {
@@ -171,13 +207,9 @@
       "event": "food_inspection"
     },
     {
-      "day": 16,
-      "duration_days": 6,
+      "day": 17,
+      "duration_days": 3,
       "event": "bad_weather"
-    },
-    {
-      "day": 20,
-      "event": "lunch_rush"
     },
     {
       "day": 20,
@@ -188,13 +220,18 @@
       "event": "weekend"
     },
     {
-      "day": 24,
+      "day": 22,
       "duration_days": 2,
       "event": "food_review"
     },
     {
-      "day": 27,
+      "day": 24,
       "event": "lunch_rush"
+    },
+    {
+      "day": 25,
+      "duration_days": 3,
+      "event": "regulars_day"
     },
     {
       "day": 28,
@@ -222,6 +259,8 @@
       "traffic": {"normal": 0.15, "rare": 0.30, "2": 0.30, "4": 0.30},
       "notice": {
         "art": "res://assets/events/food_festival.png",
+        "icon": "crowd", "accent": "#f1c082",
+        "declinable": true,
         "grant": {"reputation": 200},
         "goal": {"daily_stars": 3, "reward": {"reputation": 200}}
       }
@@ -236,7 +275,7 @@
         {"day_offset": 0, "size": 1, "spawn_seconds": 48},
         {"day_offset": 1, "size": 2, "spawn_seconds": 86}
       ],
-      "notice": {"art": "res://assets/events/thug_visit.png"}
+      "notice": {"art": "res://assets/events/thug_visit.png", "icon": "alert", "accent": "#f2a392"}
     },
     "food_inspection": {
       "name": "食品安全检查",
@@ -244,28 +283,34 @@
       "special_guest": "food_inspector",
       "special_visits": [{"day_offset": 0, "size": 4, "spawn_seconds": 52}],
       "quality_inspection": {"neutral_quality": 1.25, "reputation_per_percentage_point": 2, "limit": 100},
-      "notice": {}
+      "notice": {"icon": "check", "accent": "#c2d0f4"}
     },
     "group_booking": {
-      "name": "团餐预约",
-      "description": "街坊协会把聚餐订在餐馆。散客仍会来，四人桌和晚市出餐会最忙。",
+      "name": "团客高峰",
+      "description": "街坊协会组织聚餐。结伴到店的客人增多，四人桌和晚市出餐会最忙。",
       "traffic": {"2": 0.5, "4": 1.5},
       "arrival_peak": {"start_minute": 1020, "end_minute": 1140, "share": 0.55},
-      "notice": {"art": "res://assets/events/group_booking.png", "grant": {"reputation": 100}}
+      "notice": {"art": "res://assets/events/group_booking.png", "icon": "table", "accent": "#a9d6b8", "declinable": true, "grant": {"reputation": 100}}
     },
     "bad_weather": {
       "name": "恶劣天气",
-      "description": "街坊晚报发出连日雷雨预警。沿街客流会一直偏少，直到缴租日。",
+      "description": "街坊晚报预告三天雷雨。雨停后，街上的客流会逐步回暖。",
       "weather": "thunderstorm",
       "traffic": {"normal": -0.60, "rare": -0.60, "2": -0.60, "4": -0.60},
-      "notice": {"art": "res://assets/events/bad_weather.png"}
+      "notice": {"art": "res://assets/events/bad_weather.png", "icon": "clock", "accent": "#a6c7db"}
     },
     "food_review": {
       "name": "街区品鉴",
       "description": "街区评审要连续两天巡店。吃客会用更挑剔的标准品尝，出品跟得上的店能赚更多。",
       "quality_expectation_add": 0.25,
       "payment_pct": 0.1,
-      "notice": {"art": "res://assets/events/food_review.png", "grant": {"gold": 300}}
+      "notice": {"art": "res://assets/events/food_review.png", "icon": "star", "accent": "#f6d79d", "declinable": true, "grant": {"gold": 300}}
+    },
+    "regulars_day": {
+      "name": "熟客回馈",
+      "description": "老客人约好再来吃一顿，回访那天也愿意为喜爱的餐馆多付一点。",
+      "cohort_payment": {"day_offset": 2, "min_affinity": 70, "payment_pct": 0.15},
+      "notice": {"icon": "crowd", "accent": "#b1d4a5"}
     },
     "holiday": {
       "name": "法定节日",
@@ -497,7 +542,7 @@
     "high_utilization": 0.8,
     "queue_wait_hint_seconds": 30
   },
-  "save_version": 8,
+  "save_version": 10,
   "buff_shop_weights": [
     { "from_day": 1, "weights": { "1": 75, "2": 22, "3": 3 } },
     { "from_day": 8, "weights": { "1": 55, "2": 35, "3": 10 } },
@@ -521,11 +566,9 @@
       {"at": 40, "weights": [-18, -1.4, 9.2, 7.3, 2.9]}
     ]
   },
+  "wait_penalty_free_target": 80,
   "completion_star_targets": [
-    { "from_day": 1, "percent": 75 },
-    { "from_day": 8, "percent": 80 },
-    { "from_day": 15, "percent": 85 },
-    { "from_day": 22, "percent": 90 }
+    { "from_day": 1, "percent": 60 }
   ],
   "demand_curve": [
     {

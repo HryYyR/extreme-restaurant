@@ -18,21 +18,19 @@ func check(condition: bool, description: String) -> void:
 		push_error(description)
 
 func _check_calendar() -> void:
-	for chapter in ["street_corner", "courtyard_dinner"]:
-		var data = Catalog.load_all(chapter)
-		check(data.errors.is_empty(), "两章均可验证天气配置")
-		var sim = Sim.new(data)
-		for date in [10, 11, 12, 13, 15, 16, 20, 21, 22]:
-			var expected = "clear"
-			if chapter == "street_corner":
-				if date in [11, 12]: expected = "rain"
-				if date >= 16 and date <= 21: expected = "thunderstorm"
-			check(sim.weather_for(date).id == expected, "事件天气覆盖正确日期")
-		sim.chapter.weather.calendar = [{"day": 4, "duration_days": 2, "weather": "thunderstorm"}, {"day": 10, "duration_days": 3, "weather": "clear"}]
-		check(sim.weather_for(4).id == "thunderstorm" and sim.weather_for(5).id == "thunderstorm" and sim.weather_for(6).id == "clear", "仅配置天气日历也能安排连续降雨")
-		check(sim.weather_for(11).id == ("rain" if chapter == "street_corner" else "clear"), "事件优先于天气日历，两章各自生效")
-		data.chapter.weather.calendar[0].weather = "unknown"
-		check(not Catalog.validate(data).is_empty(), "无效天气引用能被发现")
+	var data = Catalog.load_all()
+	check(data.errors.is_empty(), "章节天气配置有效")
+	var sim = Sim.new(data)
+	for date in [10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22]:
+		var expected = "clear"
+		if date in [11, 12]: expected = "rain"
+		if date >= 17 and date <= 19: expected = "thunderstorm"
+		check(sim.weather_for(date).id == expected, "事件天气覆盖正确日期")
+	sim.chapter.weather.calendar = [{"day": 4, "duration_days": 2, "weather": "thunderstorm"}, {"day": 10, "duration_days": 3, "weather": "clear"}]
+	check(sim.weather_for(4).id == "thunderstorm" and sim.weather_for(5).id == "thunderstorm" and sim.weather_for(6).id == "clear", "仅配置天气日历也能安排连续降雨")
+	check(sim.weather_for(11).id == "rain", "事件优先于天气日历")
+	data.chapter.weather.calendar[0].weather = "unknown"
+	check(not Catalog.validate(data).is_empty(), "无效天气引用能被发现")
 
 	var clear = Sim.new()
 	var wet = Sim.new()
@@ -88,7 +86,7 @@ func run() -> void:
 	world._process(22.0)
 	check(weather.wetness == 0.0, "放晴后路面恢复干燥")
 
-	game.sim.day = 16
+	game.sim.day = 17
 	game._update_hud()
 	world._process(0.0)
 	check(game.ui.badge.rainy and game.ui.badge.storm and game.ui.badge.tooltip_text.contains("雷雨"), "雷雨显示独立图标")

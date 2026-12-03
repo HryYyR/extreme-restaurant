@@ -6,7 +6,6 @@ const Weather = preload("res://scripts/visuals/restaurant_weather.gd")
 const Grid = preload("res://scripts/core/layout.gd")
 const Decor = preload("res://scripts/core/decoration_effects.gd")
 const DecorArt = preload("res://scripts/visuals/decoration_art.gd")
-const CourtyardArt = preload("res://scripts/visuals/courtyard_art.gd")
 const TrophyArt = preload("res://scripts/visuals/trophy_art.gd")
 const GuestChatter = preload("res://scripts/ui/guest_chatter.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
@@ -46,6 +45,7 @@ var sim:
 		accessibility_revision = -1
 		trophy_placement_revision = -1
 		decor_preview_key.clear()
+		fixture_preview_key.clear()
 		preview_positions.clear()
 		if sim != null:
 			sim.guest_moment.connect(_guest_moment)
@@ -65,6 +65,8 @@ var trophy_cells := {}
 var decor_preview_turns := -1
 var decor_preview_key := []
 var decor_preview := {}
+var fixture_preview_key := []
+var fixture_preview := {}
 var hovered = Vector2i(-1, -1)
 var camera_pan = Vector2.ZERO
 var zoom = 1.0
@@ -736,10 +738,11 @@ func _gui_input(event: InputEvent) -> void:
 				cancel_drag()
 				if not camera_input_enabled or sim.phase != "NIGHT": return
 				if was_dragging and moved: move_requested.emit(id, drop)
-				elif not moved: _inspect_entity(id)
+				elif not was_dragging and not moved: _inspect_entity(id)
 				_update_cursor(event.position)
 
 func cancel_drag() -> void:
+	if drag_active: selected_id = ""
 	wall_anchor = null
 	pressed_entity = ""
 	press_elapsed = 0.0
@@ -983,6 +986,14 @@ func _sync_actors() -> void:
 				displayed += sim.party_offset(c)
 			elif phase == "SEATING":
 				displayed += sim.party_offset(c) * clampf(1.0 - c.pos.distance_to(Grid.vec(sim.layout.entrance)) / 2.5, 0.0, 1.0)
+			elif phase in ["CHOOSING", "READY", "TAKING", "FOOD", "EATING", "STAYING", "LEAVING"]:
+				var slot = str(c.get("seat_key", ""))
+				if sim.seat_positions.has(slot):
+					var seated := 1.0
+					if phase in ["CHOOSING", "LEAVING"]:
+						var transition = clampf((visual_tick - int(c.state_tick)) * sim.tick_ms / 160.0, 0.0, 1.0)
+						seated = transition if phase == "CHOOSING" else 1.0 - transition
+					displayed += (sim.seat_positions[slot] - Vector2(sim.seat_cells[slot])) * seated
 			var entering = phase in ["QUEUE", "SEATING", "CHOOSING", "APPROACHING"]
 			var approach = _street_approach_progress(int(c.arrival_tick), visual_tick) if entering else 1.0
 			if approach < 1.0:
@@ -1023,8 +1034,6 @@ func _sync_actors() -> void:
 func _paint_street() -> void:
 	street_canvas.draw_set_transform(-street_draw_bounds.position)
 	street.paint_scenery(street_canvas, maxf(0.0, scene_light_band / 8.0))
-	if sim != null and sim.layout.has("courtyard"):
-		CourtyardArt.paint_garden(street_canvas, Rect2(Grid.bounds_rect(sim.layout.courtyard)))
 
 func _paint_street_activity() -> void:
 	if sim == null: return
@@ -1042,8 +1051,8 @@ func _paint_floor() -> void:
 	var kitchen = Grid.kitchen_bounds(l)
 	var next_plot = str(sim.next_land_plot().get("id", "")) if sim.phase == "NIGHT" else ""
 	var blueprint_tint = street_canvas.self_modulate / self_modulate
-	var dining_a = Color("c9a47f") if l.has("courtyard") else Color("e1bf94")
-	var dining_b = Color("e7c7a0") if l.has("courtyard") else Color("efd5ac")
+	var dining_a = Color("e1bf94")
+	var dining_b = Color("efd5ac")
 	for y in range(int(l.height)):
 		for x in range(int(l.width)):
 			var cell = Vector2i(x, y)
@@ -1093,14 +1102,10 @@ func _paint_floor() -> void:
 						var p = rect.get_center()
 						var d = unit * .09
 						floor_canvas.draw_colored_polygon(PackedVector2Array([p+Vector2(-d,0),p+Vector2(0,-d),p+Vector2(d,0),p+Vector2(0,d)]),Color("66a598",.39))
-			if not l.has("courtyard") and not wall and y==int(kitchen.bottom)+1 and x in [5,10]:
+			if not wall and y==int(kitchen.bottom)+1 and x in [5,10]:
 				floor_canvas.draw_rect(Rect2(rect.position+Vector2(3,unit*.42),Vector2(unit-6,unit*.18)),Color("748e77"))
 			elif (editing or placing_wall) and not wall:
 				floor_canvas.draw_rect(rect,Color(0.45,0.4,0.3,0.2),false,1)
-	for rug in l.get("room_rugs", []):
-		if rug.has("plot") and rug.plot not in l.unlocked_plots: continue
-		var area = Grid.bounds_rect(rug.bounds)
-		CourtyardArt.paint_rug(floor_canvas, Rect2(Vector2(area.position) * unit, Vector2(area.size) * unit), Color(rug.color), unit)
 
 func _draw() -> void:
 	if sim == null or font == null: return
@@ -1173,35 +1178,35 @@ func _draw_drop_preview(f: Dictionary, moving_staff: bool, origin: Vector2, unit
 		var placement = _drop_cell(str(f.id), hovered) if drag_active else hovered
 		var ghost = f.duplicate()
 		ghost.pos = [placement.x, placement.y]
+		if f.type == "trophy":
+			valid = trophy_cells.has(placement)
+		else:
+			var key = [f.id, placement, decor_preview_turns, sim.revision]
+			if key != fixture_preview_key:
+				fixture_preview_key = key
+				fixture_preview = sim.preview_facility_move(str(f.id), placement, decor_preview_turns)
+			valid = fixture_preview.ok
+			merging = int(fixture_preview.get("merged_size", 0)) > 0
+			if valid: ghost = fixture_preview.fixture
 		if f.type == "decoration":
 			if decor_preview_turns >= 0: ghost.rotation = decor_preview_turns
-			_draw_decoration_range(ghost, origin, unit, true)
+			_draw_decoration_range(ghost, origin, unit, true, valid)
 			return
 		area = Grid.footprint(ghost)
-		var hit = Grid.facility_at(sim.layout, hovered)
-		merging = not hit.is_empty() and hit.id != f.id and hit.type == "table" and f.type == "table" and Grid.table_size(f) < 4 and Grid.table_size(hit) == Grid.table_size(f)
-		if merging: area = Grid.footprint(hit)
-		else:
-			valid = Grid.footprint_cells(ghost).all(func(cell):
-				var occupying = Grid.facility_at(sim.layout, cell)
-				return not Grid.structural_blocked(sim.layout, cell) and (occupying.is_empty() or occupying.id == f.id)
-			)
-			if f.type == "trophy":
-				valid = trophy_cells.has(placement)
-			if drag_active or not Grid.placed(f): _draw_facility(ghost)
+		if drag_active or merging or not Grid.placed(f): _draw_facility(ghost)
 	var tint = Color("efc774", .45) if merging else (Color("74ac66", .32) if valid else Color("de5e4a", .45))
 	var bounds = Rect2(origin + Vector2(area.position) * unit, Vector2(area.size) * unit)
 	draw_rect(bounds, tint)
 	draw_rect(bounds, Color(tint, .9), false, 2)
 
-func _draw_decoration_range(fixture: Dictionary, origin: Vector2, unit: float, preview: bool) -> void:
+func _draw_decoration_range(fixture: Dictionary, origin: Vector2, unit: float, preview: bool, valid := true) -> void:
 	var definition = sim.decoration_defs[fixture.decoration_id]
-	var key = [fixture.id, fixture.pos, Grid.rotation(fixture), sim.revision, preview]
+	var key = [fixture.id, fixture.pos, Grid.rotation(fixture), sim.revision, preview, valid]
 	if key != decor_preview_key:
 		decor_preview_key = key
 		var cells = Decor.coverage(fixture, definition, sim.layout)
 		var affected = sim.layout.facilities.filter(func(f): return Grid.placed(f) and Decor.affects(f, definition, cells))
-		decor_preview = {"cells": cells, "affected": affected, "valid": not preview or sim.decoration_can_place(fixture)}
+		decor_preview = {"cells": cells, "affected": affected, "valid": valid}
 	var tint = Color("f5df87") if decor_preview.valid else Color("ef9577")
 	for cell in decor_preview.cells:
 		var area = Rect2(origin + Vector2(cell) * unit, Vector2.ONE * unit)
@@ -1362,7 +1367,6 @@ func _draw_frontage(origin: Vector2, unit: float, l: Dictionary) -> void:
 	draw_rect(Rect2(entrance+Vector2(-unit*.19,0),Vector2(unit*.12,unit*2.0)),Color("495f50"))
 	for stripe in range(7):
 		var awning = Color("aa654c") if stripe % 2 == 0 else Color("e1c89d")
-		if l.has("courtyard"): awning = Color("714354") if stripe % 2 == 0 else Color("9b5960")
 		draw_rect(Rect2(entrance + Vector2((-0.29 + stripe * 0.22) * unit, -0.28 * unit), Vector2(unit * 0.22, unit * 0.32)), awning)
 	for yy in [0.14,1.14]:
 		draw_rect(Rect2(entrance+Vector2(unit*.04,unit*yy),Vector2(unit*.84,unit*.62)),Color("7aa3a0",.25))
@@ -1492,7 +1496,7 @@ func _draw_large_table(f: Dictionary) -> void:
 		var cell = chairs[i]
 		var nearest = Vector2i(clampi(cell.x, area.position.x, area.end.x - 1), clampi(cell.y, area.position.y, area.end.y - 1))
 		var outward = Vector2(cell - nearest)
-		var chair = screen_point(Vector2(nearest)) + outward * unit * .55
+		var chair = screen_point(Grid.chair_center(f, cell))
 		var chair_size = Vector2(.35, .18) * unit if outward.y != 0 else Vector2(.18, .35) * unit
 		draw_rect(Rect2(chair - chair_size * .5, chair_size), Color("aa8058"))
 		var plate = screen_point(Vector2(nearest)) + outward * unit * .09

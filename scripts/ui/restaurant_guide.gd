@@ -2,6 +2,7 @@ extends Node
 
 const Grid = preload("res://scripts/core/layout.gd")
 const Store = preload("res://scripts/core/save_store.gd")
+const GuestAffinity = preload("res://scripts/core/guest_affinity.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
 const Style = preload("res://scripts/ui/style.gd")
 const NAME = "阿禾 · 前厅"
@@ -57,9 +58,7 @@ func start_visit() -> void:
 	report_lines.clear()
 	app.world.guide_camera_manual = false
 	if app.sim.phase == "NIGHT":
-		if app.sim.reservations.enabled():
-			night()
-		elif not seen.has("tour") and (mode == "on" or (mode == "ask" and app.sim.day == 1)):
+		if not seen.has("tour") and (mode == "on" or (mode == "ask" and app.sim.day == 1)):
 			_intro()
 		else:
 			night()
@@ -81,7 +80,6 @@ func replay() -> void:
 	app.world.guide_camera_manual = false
 	_persist()
 	if app.sim.phase == "REPORT": app._show_report()
-	elif app.sim.reservations.enabled(): _courtyard_welcome()
 	else: _intro(true)
 
 func _speaker() -> String:
@@ -220,9 +218,6 @@ func _finish_tables() -> void:
 	if before_open: _show_open_prompt()
 
 func opened() -> void:
-	if app.sim.reservations.enabled():
-		clear_line()
-		return
 	if mode == "ask" and stage == "welcome":
 		skip()
 	else:
@@ -231,7 +226,6 @@ func opened() -> void:
 	order_id = 0
 
 func after_step() -> void:
-	if app.sim.reservations.enabled(): return
 	if mode != "on" or blocks_clock or app.modal_layer != null or seen.has("payment") or app.sim.phase != "DAY": return
 	var sim = app.sim
 	if not seen.has("guest"):
@@ -281,9 +275,6 @@ func finish_guest() -> void:
 		clear_line()
 
 func night() -> void:
-	if app.sim.reservations.enabled():
-		_courtyard_night()
-		return
 	if mode != "on" or app.sim.phase != "NIGHT" or last_night == app.sim.day: return
 	last_night = app.sim.day
 	clear_line()
@@ -291,6 +282,7 @@ func night() -> void:
 	if not seen.has("tour"):
 		_intro()
 		return
+	if _show_guest_affinity_tip(): return
 	var rent = sim.next_rent()
 	var plot = sim.next_land_plot()
 	if not seen.has("rent") and int(rent.get("day", -1)) == sim.day:
@@ -298,7 +290,8 @@ func night() -> void:
 		_line("rent", "营业结束要交 %d 金币房租。左上角可查，记得留足。" % int(rent.amount), 9)
 		_highlight(app.ui.rent_card)
 	elif not seen.has("major_event") and not app.major_notice.is_empty():
-		_line("major_event", "右上角可看「%s」。有奖励就点「确定并领取」。" % str(app.major_notice.name))
+		var message = "右上角可看「%s」。开店前可选择是否参加。" if app.major_notice.notice.get("declinable", false) else "右上角可看「%s」。"
+		_line("major_event", message % str(app.major_notice.name))
 		_highlight(app.ui.major_event)
 		bubble.add_choice("查看公告", app._show_major_event, true)
 		bubble.add_choice("稍后查看", clear_line)
@@ -325,38 +318,18 @@ func night() -> void:
 				_line("reputation", "收银台的「招聘与改造」花金币和声望。带锁的灰卡是下一项。", 9)
 				break
 
-func _courtyard_welcome() -> void:
-	_line("courtyard_booking", "点「预约」选早晚席，再选一道主菜。", 12)
-	_highlight(app.ui.reservations)
-	bubble.add_choice("安排预约", app._show_reservations, true)
-
-func _courtyard_night() -> void:
-	var sim = app.sim
-	if mode == "off" or sim.phase != "NIGHT" or last_night == sim.day: return
-	last_night = sim.day
-	clear_line()
-	if sim.day == 1 and not seen.has("courtyard_booking"):
-		_courtyard_welcome()
-		return
-	var tips = {
-		3: ["courtyard_supplies", "采购处已开。菜谱可先买进收藏，每晚限购一件。"],
-		4: ["courtyard_rear", "后翼包间可接四人桌。排宴席时，记得给员工留送餐通道。"],
-		7: ["courtyard_gallery", "展廊已开，默认可摆 %d 件。盲盒花金币，记得留房租。" % int(sim.chapter.initial_attributes.relic_slots)],
-		8: ["courtyard_dual", "今天可约两桌。收银台能加一个菜槽，东翼可用闪星扩建。"],
-		15: ["courtyard_menu", "采购处新到惠灵顿和布蕾。慢菜宜错峰，甜点会多占一会儿桌。"],
-		22: ["courtyard_finale", "压轴邀约已开放。第 24 天起可办，本章选一项。"],
-	}
-	if tips.has(sim.day) and courtyard_once(tips[sim.day][0]):
-		_line(tips[sim.day][0], tips[sim.day][1], 10)
-
-func courtyard_once(key: String) -> bool:
-	if mode == "off" or seen.has(key): return false
+func _show_guest_affinity_tip() -> bool:
+	var key = "guest_affinity_" + str(app.sim.chapter.id)
+	if app.sim.day != GuestAffinity.UNLOCK_DAY or seen.has(key): return false
 	_mark(key)
+	_line("guest_affinity", "点右侧「客群」看价位、速度、品质和偏爱。好感会慢慢改变来客。", 12)
+	_highlight(app.ui.guest_affinity)
+	bubble.add_choice("看看客群", app._show_guest_affinity, true)
 	return true
 
-func courtyard_booking_opened() -> bool:
-	if stage == "courtyard_booking": clear_line()
-	return courtyard_once("courtyard_booking")
+func guest_affinity_opened() -> void:
+	if stage == "guest_affinity": clear_line()
+	if mode != "off": _mark("guest_affinity_" + str(app.sim.chapter.id))
 
 func _plot_text(plot: Dictionary) -> String:
 	match str(plot.kind):
@@ -442,15 +415,7 @@ func populate_handbook(parent: VBoxContainer) -> void:
 		["建造和布置", _build_text() + "\n设施工具在右下角，悬停图标看名称。采购处、奖杯盲盒和装饰商店也能长按拖动。"],
 		["营业与复盘", HOURS + "\n日报「总览」的圆环显示客人去向，有瓶颈时可点「在餐厅定位」。"],
 	]
-	if app.sim.reservations.enabled():
-		sections = [
-			["预约排房", "开店前选日期、早晚席和上架主菜。空档能接散客，预约档到点留位。"],
-			["菜单和履约", "换掉预约主菜前，先改约或撤单。齐上订单会等菜齐再送，慢菜同档容易排满灶台。"],
-			["剧院和专栏", "日报看邀约和补试进度。第 22 天起可选压轴宴席。"],
-			["采购处", "每天可购一件，菜谱能直接收入收藏。"],
-			["合桌与客人组", MERGE],
-			["营业与复盘", HOURS + "\n「预约」页查看逐桌履约结果。"],
-		]
+	sections.append(["客群", "第 2 天点右侧客群图标。客人先挑预算内的偏爱菜。价位、速度、品质和偏爱都会影响累计好感。"])
 	for section in sections:
 		var heading = Style.text(section[0], 18, Style.GOLD)
 		parent.add_child(heading)
@@ -466,8 +431,6 @@ func inline_note(parent: Control, key: String, message: String) -> void:
 
 func report_text(report: Dictionary, forecast: String) -> String:
 	clear_line()
-	if app.sim.reservations.enabled():
-		return "日报「预约」页能看哪桌迟到、达到什么品质，以及加了多少金币。" if courtyard_once("courtyard_report") else ""
 	if mode != "on": return ""
 	if report_day != int(report.day):
 		report_day = int(report.day)
@@ -477,7 +440,7 @@ func report_text(report: Dictionary, forecast: String) -> String:
 		report_lines.append(REPORT_LINES.get(focus, REPORT_LINES[""]))
 		if not focus.is_empty(): _mark("report_focus")
 	if not seen.has("report"):
-		report_lines.append("零拒客、等餐无扣分且无超时、午夜前完餐达标，各得 1 颗闪星。")
+		report_lines.append("零拒客、%d%% 客人等餐无扣分、午夜前完餐 %d%%，各得 1 颗闪星。" % [report.wait_penalty_free_target, report.completion_target])
 		_mark("report")
 	if not forecast.is_empty() and not seen.has("rush"):
 		report_lines.append("「明日预告」有客流高峰，次夜左上角也能看。")

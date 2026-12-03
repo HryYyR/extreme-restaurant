@@ -58,41 +58,6 @@ func verify_inspector_bonuses(scene) -> void:
 	scene._inspect("staff", str(chef.id))
 	expect(scene.ui.info_bonuses.summary.text == "单次搬运上限 6 份（+2）", "营业中的厨师显示同一搬运上限")
 
-func verify_courtyard_week(app) -> void:
-	var used_front := false
-	var used_courtyard := false
-	var used_private := false
-	for date in range(1, 8):
-		var before = app.sim.gold
-		var rent = app.sim.next_rent()
-		app.ui.open.pressed.emit()
-		if app.sim.phase != "DAY":
-			expect(false, "COURTYARD: 第 %d 天可点开店" % date)
-			return
-		var guard = 0
-		while app.sim.phase == "DAY" and guard < 16000:
-			app.sim.step()
-			guard += 1
-		await process_frame
-		await process_frame
-		if app.modal_kind != "report" or app.sim.reports.size() != date:
-			expect(false, "COURTYARD: 第 %d 天生成日报" % date)
-			return
-		for guest in app.sim.customers.values():
-			if guest.terminal != "S": continue
-			if guest.seat == "table_5": used_courtyard = true
-			elif guest.seat == "courtyard_private_table": used_private = true
-			elif guest.seat.begins_with("table_"): used_front = true
-		if date == 7:
-			var report = app.sim.last_report
-			expect(report.rent_ok and report.result == "CONTINUE" and int(rent.day) == 7 and int(report.rent_amount) == int(rent.amount) and app.sim.gold == before + int(report.income) - int(report.rent_amount), "COURTYARD: 七份日报生成，第 7 天正常扣租并可继续")
-		var next = app.modal_layer.find_children("*", "Button", true, false).filter(func(button): return button.text == "进入第 %d 天夜晚" % (date + 1))
-		if next.size() != 1:
-			expect(false, "COURTYARD: 日报可进入第 %d 天夜晚" % (date + 1))
-			return
-		next[0].pressed.emit()
-	expect(used_front and used_courtyard and used_private and app.sim.day == 8 and app.sim.phase == "NIGHT", "COURTYARD: 前厅、隔间和后翼都有实际完餐，缴租后进入第 8 天")
-
 func execute() -> void:
 	var lots = Sim.new()
 	expect(lots.catalog.errors.is_empty() and lots.opening_errors().is_empty(),"LAND: 扩建地图开局仍可营业")
@@ -262,6 +227,7 @@ func execute() -> void:
 		for i in range(2): await process_frame
 		var labels = scene.modal_layer.find_children("*", "Label", true, false)
 		if day == 4:
+			expect(labels.any(func(label): return label.is_visible_in_tree() and label.text == "明日预告") and labels.any(func(label): return label.is_visible_in_tree() and label.text.contains("12:00–14:00")), "EVENT: 第四天日报总览预告次日午市")
 			var buttons = scene.modal_layer.find_children("*", "Button", true, false)
 			var locate = buttons.filter(func(button): return button.text.begins_with("在餐厅定位"))
 			expect(locate.size() == 1, "REPORT: 日报突出一个可定位的营业问题")
@@ -271,7 +237,6 @@ func execute() -> void:
 				scene.ui.diagnostic_button.pressed.emit()
 				expect(scene.modal_kind == "report", "REPORT: 从地图返回同一张日报")
 		else:
-			expect(labels.any(func(label): return label.is_visible_in_tree() and label.text == "明日预告") and labels.any(func(label): return label.is_visible_in_tree() and label.text.contains("12:00–14:00")), "EVENT: 第五天日报总览预告次日午市")
 			var views = scene.modal_layer.find_child("ReportViews", true, false)
 			var focus = str(scene.sim.reports[-2].diagnosis.focus)
 			var breakdown = views.find_child("ServiceBreakdown", true, false)
@@ -283,7 +248,8 @@ func execute() -> void:
 			var unit = "%" if focus == "queue" else " 秒"
 			expect(breakdown.is_visible_in_tree() and old_value.text == "%.1f%s" % [stage.average, unit], "REPORT: 明细逐项对比同一环节的昨日数值")
 		scene._continue_night()
-	expect(scene.ui.peak_card.visible and scene.ui.peak_label.text.contains("45%"), "EVENT: 第六天开店前持续展示午市比例")
+		if day == 4:
+			expect(scene.ui.peak_card.visible and scene.ui.peak_label.text.contains("45%"), "EVENT: 第五天开店前持续展示午市比例")
 	scene._discard_fading_modal()
 	scene._advance_major_event_popup(scene.MAJOR_EVENT_DELAY - .1)
 	expect(scene.modal_layer == null and scene.pending_major_event == "food_festival", "EVENT: 未到延时不主动弹出")
@@ -297,6 +263,16 @@ func execute() -> void:
 	scene._refresh_all()
 	scene._advance_major_event_popup(4.0)
 	expect(scene.modal_layer == null, "EVENT: 看过的公告不重复弹出")
+	scene._show_major_event()
+	var decline = scene.modal_layer.find_child("DeclineMajorEvent", true, false)
+	expect(decline != null, "EVENT: 首晚弹窗有不参加按钮")
+	if decline != null: decline.pressed.emit()
+	expect(scene.modal_layer == null and "food_festival" in scene.sim.major_event_declines and scene.major_notice.is_empty(), "EVENT: 不参加后关闭公告并移除后续活动")
+	scene.sim.day = 26
+	scene._refresh_all()
+	scene._show_major_event()
+	expect(scene.modal_kind == "major_event" and scene.ui.major_event.text.contains("活动预告") and scene.modal_layer.find_children("*", "Label", true, false).any(func(label): return "预告 2/2" in label.text), "EVENT: 熟客回馈第二天仍只显示预告")
+	scene._close_modal()
 	verify_inspector_bonuses(scene)
 	scene.queue_free()
 	await process_frame
@@ -305,11 +281,7 @@ func execute() -> void:
 	var title = load("res://scenes/title.tscn").instantiate()
 	root.add_child(title)
 	await process_frame
-	expect(title.menu.visible and title.chapter_buttons.size() == 2, "TITLE: 主界面提供两个章节")
-	title.chapter_buttons.courtyard_dinner.button.pressed.emit()
-	title.start_button.pressed.emit()
-	expect(title.game == null and title.start_button.disabled and title.chapter_buttons.courtyard_dinner.status.glyph == "lock", "TITLE: 首次打开时第二章显示锁定，无法从开始入口进入")
-	title.chapter_buttons.street_corner.button.pressed.emit()
+	expect(title.menu.visible and title.chapter_buttons.keys() == ["street_corner"] and not title.start_button.disabled, "TITLE: 当前章节可直接进入")
 	title.start_button.pressed.emit()
 	var first = title.game
 	first.sim.day = int(first.sim.chapter.chapter_days)
@@ -320,7 +292,7 @@ func execute() -> void:
 	expect(first.sim.last_report.result == "LOSE", "TITLE: 最终房租未缴清，产生失败结算")
 	first._return_to_title()
 	for i in range(2): await process_frame
-	expect(title._chapter_locked("courtyard_dinner"), "TITLE: 第一章失败无法解锁下一章")
+	expect(Progress.completed(title.options, true).is_empty(), "TITLE: 最终房租失败不登记通关")
 	title.start_button.pressed.emit()
 	first = title.game
 	first._restart_run(123456)
@@ -335,27 +307,16 @@ func execute() -> void:
 	if return_buttons.size() == 1: return_buttons[0].pressed.emit()
 	else: first._return_to_title()
 	for i in range(2): await process_frame
-	expect(title.selected_chapter == "courtyard_dinner" and not title.start_button.disabled and title.chapter_buttons.street_corner.status.glyph == "check", "TITLE: 返回主界面默认选中刚解锁的下一章")
+	expect(title.selected_chapter == "street_corner" and not title.start_button.disabled and title.chapter_buttons.street_corner.status.glyph == "check", "TITLE: 回到主界面显示街角食堂已通关")
 	title.start_button.pressed.emit()
-	expect(title.game.sim.chapter.id == "courtyard_dinner" and title.game.sim.menu == ["courtyard_seabass", "courtyard_risotto"], "TITLE: 选择庭院晚宴载入专属配置和菜谱")
+	expect(title.game.sim.last_report.result == "WIN", "TITLE: 继续查看本章胜利结算")
 	title.game._restart_run(123456)
-	await verify_courtyard_week(title.game)
 	title.game.sim.gold = 761
-	var courtyard_save = str(title.game.save_path)
 	title.game._return_to_title()
 	for i in range(2): await process_frame
-	expect(title.menu.visible and title.start_button.text.begins_with("继续经营"), "TITLE: 设置返回主界面后显示本章节继续入口")
+	expect(title.menu.visible and title.start_button.text.begins_with("继续经营"), "TITLE: 返回主界面显示继续经营")
 	title.start_button.pressed.emit()
-	expect(title.game.sim.gold == 761, "TITLE: 继续第二章恢复独立进度")
-	title.game._return_to_title()
-	for i in range(2): await process_frame
-	title.chapter_buttons.street_corner.button.pressed.emit()
-	title.start_button.pressed.emit()
-	expect(title.game.sim.chapter.id == "street_corner" and title.game.save_path != courtyard_save and title.game.sim.gold != 761, "TITLE: 切回第一章使用另一份存档")
-	title.game._restart_run(123456)
-	title.game._return_to_title()
-	for i in range(2): await process_frame
-	expect(not title._chapter_locked("courtyard_dinner"), "TITLE: 重开第一章不会撤销已经获得的解锁")
+	expect(title.game.sim.gold == 761 and Progress.completed(title.options, true).has("street_corner"), "TITLE: 恢复重开后的进度与累计通关记录")
 	var data = {"passed":passed,"failed":failed,"cases":cases}
 	var file = FileAccess.open("res://.local/bugcheck_ui_logic_results.json",FileAccess.WRITE)
 	file.store_string(JSON.stringify(data,"\t"))

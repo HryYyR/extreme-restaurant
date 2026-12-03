@@ -2,6 +2,7 @@ extends RefCounted
 
 const DIRECTIONS = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
 const FACING = [Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP, Vector2i.RIGHT]
+const CHAIR_FROM_EDGE := 0.55
 
 static func vec(value) -> Vector2:
 	if value is Vector2 or value is Vector2i:
@@ -87,6 +88,11 @@ static func interaction_accessible(f: Dictionary, region: Dictionary) -> bool:
 	for cell in interaction_cells(f):
 		if region.has(cell): return true
 	return false
+
+static func chair_center(f: Dictionary, cell: Vector2i) -> Vector2:
+	var area = footprint(f)
+	var edge = Vector2i(clampi(cell.x, area.position.x, area.end.x - 1), clampi(cell.y, area.position.y, area.end.y - 1))
+	return Vector2(edge) + Vector2(cell - edge) * CHAIR_FROM_EDGE
 
 static func facilities(layout: Dictionary, kind: String) -> Array:
 	var found = []
@@ -281,13 +287,7 @@ static func staff_positions(layout: Dictionary, attributes: Dictionary, region: 
 static func errors(layout: Dictionary, obstacles: Dictionary = {}) -> Array:
 	var result = []
 	var cells = {}
-	var chair_sizes = {}
 	var ids = {}
-	var solid = solid_cells(layout) if obstacles.is_empty() else obstacles
-	var accessible = walkable_region(layout, solid)
-	var guest_accessible = accessible
-	if not layout.get("staff_only_regions", []).is_empty():
-		guest_accessible = walkable_region(layout, guest_solid_cells(layout, solid))
 	for f in layout.facilities:
 		if ids.has(f.id): result.append("设施 ID 重复")
 		ids[f.id] = true
@@ -304,13 +304,17 @@ static func errors(layout: Dictionary, obstacles: Dictionary = {}) -> Array:
 			if cells.has(cell): result.append(f.name + " 与其他设施重叠")
 			cells[cell] = true
 			if structural_blocked(layout,cell): result.append(f.name + " 放在不可用的墙体或边界")
-		if not interaction_accessible(f, accessible): result.append(f.name + " 的交互位置不可达")
-		if f.type == "table":
-			if not interaction_accessible(f, guest_accessible): result.append(f.name + " 的顾客通道不可达")
-			for cell in interaction_cells(f):
-				var prior_size = int(chair_sizes.get(cell, 0))
-				if prior_size > 0 and (prior_size > 1 or int(capacity) > 1): result.append(f.name + " 的座位与其他餐桌重叠")
-				chair_sizes[cell] = maxi(prior_size, int(capacity))
+	if not result.is_empty(): return result
+	var solid = solid_cells(layout) if obstacles.is_empty() else obstacles
+	var accessible = walkable_region(layout, solid)
+	var guest_accessible = accessible
+	if not layout.get("staff_only_regions", []).is_empty():
+		guest_accessible = walkable_region(layout, guest_solid_cells(layout, solid))
+	for f in layout.facilities:
+		if not placed(f): continue
+		# Different sides of a walkable tile can serve different tables.
+		var region = guest_accessible if f.type == "table" else accessible
+		if not interaction_accessible(f, region): result.append(f.name + " 的交互位置不可达")
 	for key in ["waiter_spawn","chef_spawn","exit"]:
 		if not accessible.has(Vector2i(vec(layout[key]))): result.append("出生点 / 出口被阻挡：" + key)
 	if not guest_accessible.has(Vector2i(vec(layout.exit))) and accessible.has(Vector2i(vec(layout.exit))):

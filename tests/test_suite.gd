@@ -163,6 +163,27 @@ func party_arrivals(size: int, first_id: int, at_tick: int) -> Array:
 		plans.append({"id": first_id + index, "type": type, "tick": at_tick, "party_id": first_id, "party_size": size})
 	return plans
 
+func verify_tight_tables() -> void:
+	var sim = Sim.new()
+	for table in Grid.facilities(sim.layout, "table"): table.pos = [-1, -1]
+	var first = Grid.find(sim.layout, "table_1")
+	var second = Grid.find(sim.layout, "table_2")
+	first.pos = [4, 8]
+	first.capacity = 4
+	second.capacity = 4
+	var cell := Vector2i(4, 11)
+	var preview = sim.preview_facility_move("table_2", cell)
+	expect(preview.ok and Grid.rotation(preview.get("fixture", {})) == 0 and not Grid.placed(second), "TABLE: 预览允许同朝向四人桌只隔一格")
+	var shared := Vector2i(4, 10)
+	expect(sim.move_facility("table_2", cell).ok and sim.start_day().ok and sim.seat_cells.values().count(shared) == 2 and Grid.chair_center(first, shared) != Grid.chair_center(second, shared), "TABLE: 同一通道格的两侧座位各有独立位置")
+	var merge = Sim.new()
+	for table in Grid.facilities(merge.layout, "table"): table.pos = [-1, -1]
+	Grid.find(merge.layout, "table_1").pos = [6, 8]
+	Grid.find(merge.layout, "table_2").pos = [5, 8]
+	var plan = merge.preview_facility_move("table_2", Vector2i(6, 8))
+	var committed = merge.move_facility("table_2", Vector2i(6, 8))
+	expect(plan.ok and committed.ok and Grid.find(merge.layout, "table_1").pos == [5, 8] and plan.fixture.pos == [5, 8], "TABLE: 合成优先复用原桌位置，预览与落位一致")
+
 func verify_group_dining() -> void:
 	var sim = Sim.new()
 	var merge = sim.move_facility("table_2", Vector2i(4, 8))
@@ -244,6 +265,51 @@ func verify_guest_mix() -> void:
 		if not visit.all(func(member): return member.tick == visit[0].tick and member.party_size == visit.size()): together = false
 	expect(together and 2 in sizes and 4 in sizes and later.arrival_plan.size() == 44, "PARTY: 成员同刻到店，占用既有客流人数")
 
+func verify_guest_affinity() -> void:
+	var sim = Sim.new()
+	expect(not sim.guest_affinity_unlocked(), "AFFINITY: 首日隐藏客群")
+	sim.day = 2
+	sim.menu = ["starter_rice", "quick_noodles", "rice_bowl"]
+	var student = {"id": 1, "type": "student"}
+	var commuter = {"id": 2, "type": "commuter"}
+	expect(sim.guest_affinity_unlocked() and sim._choose_dish(student) == "starter_rice" and sim._choose_dish(commuter) == "quick_noodles", "AFFINITY: 优先选择预算内的偏好菜")
+	sim.menu = ["rice_bowl"]
+	expect(sim._choose_dish(student) == "rice_bowl", "AFFINITY: 缺少预算内的菜时仍可点餐")
+	var affinity = sim.guest_affinity
+	var arrivals = [{"id": 1, "type": "student"}, {"id": 2, "type": "student"}, {"id": 3, "type": "student"}]
+	var customers = {1: {"served_tick": 200, "arrival_tick": 0, "recipe": "starter_rice", "served_quality": 0.9, "base_spend": 80}}
+	var first = affinity.settle(arrivals, customers, sim.recipes, sim.tick_ms, {}, 2)
+	var student_result = first.students
+	expect(student_result.samples.price.hits == 1 and student_result.scores.price > 50.0, "AFFINITY: 预算使用菜单价，实收溢价不影响命中")
+	expect(student_result.samples.speed.total == 3 and student_result.samples.speed.hits == 1 and student_result.scores.speed < 50.0 and student_result.scores.quality < 50.0, "AFFINITY: 未等到主菜计入速度，品质按实际上桌记录")
+	var second = affinity.settle(arrivals, customers, sim.recipes, sim.tick_ms, first, 3)
+	var silent = affinity.settle([], {}, sim.recipes, sim.tick_ms, second, 4)
+	expect(second.students.scores.price > student_result.scores.price and silent.students.scores == second.students.scores and silent.commuters.scores.price == 50.0, "AFFINITY: 逐日累积，无样本保留好感")
+	var late = affinity.settle(arrivals, customers, sim.recipes, sim.tick_ms, {}, 22)
+	expect(student_result.samples.taste.hits == 1 and late.students.scores.taste > student_result.scores.taste, "AFFINITY: 独立统计偏爱，后期达标涨分快于前期")
+	var neighbor = affinity.settle([{"id": 1, "type": "normal"}], customers, sim.recipes, sim.tick_ms, {}, 2)
+	expect(neighbor.neighbors.samples.price.hits == 1 and neighbor.neighbors.samples.taste.hits == 0, "AFFINITY: 价格达标时仍会评估是否点到偏爱餐品")
+
+	var extremes = {
+		"students": {"scores": {"price": 100.0, "speed": 100.0, "quality": 100.0, "taste": 100.0}},
+		"seniors": {"scores": {"price": 0.0, "speed": 0.0, "quality": 0.0, "taste": 0.0}},
+	}
+	var visits := []
+	for _index in range(4):
+		visits.append_array([["student", "student"], ["big_eater"], ["elder"], ["commuter"]])
+	var scaled = affinity.scale_visits(visits, extremes, sim._rng("affinity_test"))
+	var counts = {}
+	for visit in scaled:
+		counts[visit[0]] = int(counts.get(visit[0], 0)) + visit.size()
+	expect(counts == {"student": 12, "big_eater": 6, "elder": 2, "commuter": 4}, "AFFINITY: 极端好感独立调整本群客流和关联稀有客，并保留整组")
+
+	sim.menu = ["starter_rice"]
+	expect(run_day(sim) and affinity.records_valid(sim.last_report.guest_affinity), "AFFINITY: 正常营业生成有效客群记录")
+	var restored = Sim.new()
+	expect(restored.restore_state(JSON.parse_string(JSON.stringify(sim.export_state()))).ok and equivalent(restored.last_report.guest_affinity, sim.last_report.guest_affinity), "AFFINITY: 结算与客群记录可读档恢复")
+	var replay = sim.continue_night().ok and restored.continue_night().ok and sim.start_day().ok and restored.start_day().ok
+	expect(replay and sim.arrival_plan == restored.arrival_plan, "AFFINITY: 跨日重读复现客群和稀有客到店计划")
+
 func verify_build_tools() -> void:
 	var sim = Sim.new()
 	var first_pair = sim.move_facility("table_2", Vector2i(4, 8))
@@ -313,18 +379,20 @@ func settle_festival_fixture(sim, full_stars: bool = true) -> void:
 	sim.stats.completed = 1
 	sim.stats.completed_before_midnight = 1
 	sim.stats.funnel.S = 1
-	if not full_stars: sim.stats.wait_penalty_raw = 1
+	if not full_stars:
+		sim.stats.wait_penalty_raw = 1
+		sim.stats.wait_penalty_guests = 1
 	sim._close_day()
 
 func verify_major_events() -> void:
 	var sim = Sim.new()
-	var schedule = [[6,8,"food_festival"], [11,12,"thug_visit"], [13,13,"group_booking"], [15,15,"food_inspection"], [16,21,"bad_weather"], [24,25,"food_review"]]
+	var schedule = [[6,8,"food_festival"], [11,12,"thug_visit"], [13,13,"group_booking"], [15,15,"food_inspection"], [17,19,"bad_weather"], [22,23,"food_review"], [25,27,"regulars_day"]]
 	var valid_schedule = true
 	for row in schedule:
 		for date in range(int(row[0]) - 1, int(row[1]) + 2):
 			var matching = sim.major_events_for(date).filter(func(event): return event.id == row[2])
 			if (not matching.is_empty()) != (date >= int(row[0]) and date <= int(row[1])): valid_schedule = false
-	expect(valid_schedule, "EVENT: 六次重大事件按指定晚上预告、次日开始，恶劣天气覆盖第 21 天")
+	expect(valid_schedule, "EVENT: 七项重大事件按新的日历出现")
 	sim.day = 5
 	expect(not sim.confirm_major_event("food_festival").ok, "EVENT: 公告日期前不可领资源")
 	sim.day = 6
@@ -333,6 +401,7 @@ func verify_major_events() -> void:
 	var expected_reward = int(sim.chapter.events.food_festival.notice.goal.reward.reputation)
 	var grant = sim.confirm_major_event("food_festival")
 	expect(grant.ok and grant.grant.reputation == expected_grant and sim.reputation == expected_grant, "EVENT: 确认美食节公告即时领配置声望")
+	expect(not sim.decline_major_event("food_festival").ok, "EVENT: 领取奖励后不能拒绝同一场活动")
 	var reloaded = Sim.new()
 	var persisted = reloaded.restore_state(JSON.parse_string(JSON.stringify(sim.export_state())))
 	var again = reloaded.confirm_major_event("food_festival")
@@ -374,42 +443,39 @@ func verify_major_events() -> void:
 	var four = int(base_groups["4"])
 	expect(appointments["2"] == two + maxi(1, roundi(two * .50)) and appointments["4"] == four + maxi(1, roundi(four * 1.50)) and absi(late.size() - roundi(booking.arrival_plan.size() * .55)) <= 3, "EVENT: 团餐增加双人组和四人组，55% 客流集中晚市")
 	var inspection = food_fixture()
-	inspection.day = 24
+	inspection.day = 22
 	inspection.modifiers = inspection.effective_modifiers()
 	prepare_plate(inspection)
 	inspection._checkout(inspection.customers[1])
 	var enhanced = Rules.payment(24, 1.0, float(inspection.chapter.events.food_review.payment_pct), 1.0, 0)
 	expect(inspection.stats.income == enhanced and enhanced > 24 and inspection.stats.quality_penalty_raw == 2, "EVENT: 品鉴同时提高结账单价和实际品质要求")
 
-func verify_courtyard_layout() -> void:
-	var second = Sim.new(Catalog.load_all("courtyard_dinner"))
-	expect(second.catalog.errors.is_empty(), "COURTYARD: 独立章节配置有效")
-	if not second.catalog.errors.is_empty(): return
-	expect(second.menu == ["courtyard_seabass", "courtyard_risotto"] and int(second.attributes.menu_slots) == 2 and not second.recipes.has("starter_rice"), "COURTYARD: 初始两道西餐，采购与菜谱收藏使用本章目录")
-	expect(second.events_for(6).is_empty() and not second.guest_defs.has("blogger"), "COURTYARD: 使用自己的事件日历和客群")
-	expect(not Grid.has_floor(second.layout, Vector2i(18, 14)) and not second.place_wall(Vector2i(18, 14)).ok and Grid.has_floor(second.layout, Vector2i(20, 4)), "COURTYARD: 天井切出真实 L 形轮廓，室外不可建造")
-	expect(not second.restore_state(Sim.new().export_state()).ok and Store.default_path("street_corner") != Store.default_path("courtyard_dinner"), "SAVE: 两个章节使用独立路径并拒绝串档")
-	for date in range(1, 4):
-		if not run_day(second):
-			expect(false, "COURTYARD: 第 %d 天可正常结束营业" % date)
-			return
-		if date == 1:
-			var rare = second.arrival_plan.filter(func(visit): return second.guest_defs[visit.type].rarity == "rare")
-			expect(second.arrival_plan.size() == 16 and rare.size() == 11 and rare.any(func(visit): return visit.type == "courtyard_anniversary" and visit.party_size == 2), "COURTYARD: 首日低客流且本章稀有客占多数")
-		var overnight = second.continue_night()
-		expect(overnight.ok, "COURTYARD: 正常进入第 %d 天夜晚" % (date + 1))
-		if date == 2:
-			expect(second.purchase_unlocked() and second.stars == int(second.last_report.stars_after), "COURTYARD: 第 3 天按日程免费开放采购厅")
-	var private_table = Grid.find(second.layout, "courtyard_private_table")
-	expect(Grid.table_size(private_table) == 4 and not private_table.is_empty() and second.shop[0].id == "courtyard_beef", "COURTYARD: 第 4 天后翼开放并到货红酒烩牛颊")
-	if private_table.is_empty() or not second.start_day().ok:
-		expect(false, "COURTYARD: 后翼开放后仍能开店")
-		return
-	var seat = Grid.interaction_cells(private_table)[0]
-	var guest_path = second.guest_routes.path(Grid.vec(second.layout.entrance), seat)
-	var staff_path = second.service_routes.path(Vector2(10, 3), seat)
-	expect(guest_path.has(Vector2(18, 7)) and not guest_path.has(Vector2(17, 2)) and staff_path.has(Vector2(17, 2)), "COURTYARD: 客人走庭院长廊，员工能从后勤门送餐")
-	expect(second.arrival_plan.any(func(visit): return visit.type == "courtyard_business" and visit.party_size == 4), "COURTYARD: 后翼开放后才出现商务四人桌")
+func verify_event_choices() -> void:
+	for item in [[6, "food_festival"], [13, "group_booking"], [22, "food_review"]]:
+		var sim = Sim.new()
+		sim.day = int(item[0])
+		var id = str(item[1])
+		var before = sim.reputation
+		var restored = Sim.new()
+		var omitted = sim.decline_major_event(id).ok and restored.restore_state(JSON.parse_string(JSON.stringify(sim.export_state()))).ok
+		expect(omitted and restored.major_event_declines.has(id) and not restored.confirm_major_event(id).ok and restored.events_for().all(func(event): return event.id != id) and restored.reputation == before and restored.effective_modifiers().price_pct == 0.0, "EVENT: 拒绝 %s 后无活动影响和奖励，且可恢复存档" % id)
+	var sim = Sim.new()
+	sim.day = 7
+	expect(not sim.decline_major_event("food_festival").ok, "EVENT: 活动开始后的次晚不能撤回参加决定")
+	sim.last_report = {"guest_affinity": {
+		"students": {"scores": {"price": 75.0, "speed": 75.0, "quality": 75.0, "taste": 75.0}},
+		"commuters": {"scores": {"price": 70.0, "speed": 70.0, "quality": 70.0, "taste": 70.0}},
+	}}
+	var windows_ok = true
+	for date in [25, 26, 27, 28]:
+		sim.day = date
+		var mods = sim.effective_modifiers()
+		var expected = {"students": 0.15} if date == 27 else {}
+		windows_ok = windows_ok and equivalent(mods.cohort_payment, expected)
+		if date != 27: continue
+		windows_ok = windows_ok and sim.meal_price("starter_rice", 1.0, mods, sim.guest_defs.student) == 26
+		windows_ok = windows_ok and sim.meal_price("starter_rice", 1.0, mods, sim.guest_defs.commuter) == 24
+	expect(windows_ok and Rules.payment(31, 1.0, 0.0, 1.03, 0, false, 1.15) == 36, "EVENT: 熟客回馈仅第三日生效，严格超过 70，实付金额只在最后取整")
 
 func _initialize() -> void:
 	call_deferred("execute")
@@ -421,10 +487,13 @@ func execute() -> void:
 	verify_faster_dining()
 	verify_night_layout()
 	verify_group_dining()
+	verify_tight_tables()
 	verify_guest_mix()
+	verify_guest_affinity()
 	verify_build_tools()
 	verify_wall_rows()
 	verify_major_events()
+	verify_event_choices()
 	var invalid_speed = Catalog.load_all()
 	invalid_speed.chapter.fast_forward_multiplier = 0
 	expect(not Catalog.validate(invalid_speed).is_empty(),"CONFIG: 拒绝零倍率快进造成时间不推进")
@@ -580,19 +649,22 @@ func execute() -> void:
 	no_stars.arrival_cursor = 1
 	no_stars.stats.refused = 1
 	no_stars.stats.wait_penalty_raw = 1
+	no_stars.stats.wait_penalty_guests = 1
 	no_stars.tick = no_stars.midnight_ticks
 	no_stars._close_day()
 	expect(no_stars.last_report.star_goals==[false,false,false] and no_stars.stars==0,"STARS: 拒客、原始周期扣分及午夜未完成均不授星")
 	var threshold = Sim.new()
 	threshold.start_day()
-	threshold.arrival_plan = threshold.arrival_plan.slice(0, 4)
-	threshold.stats.arrived = 4
+	threshold.arrival_plan = threshold.arrival_plan.slice(0, 10)
+	threshold.stats.arrived = 10
 	threshold.stats.refused = 1
-	threshold.stats.completed = 3
-	threshold.stats.completed_before_midnight = 3
+	threshold.stats.wait_penalty_raw = 12
+	threshold.stats.wait_penalty_guests = 2
+	threshold.stats.completed = 6
+	threshold.stats.completed_before_midnight = 6
 	threshold.tick = threshold.midnight_ticks + 5
 	threshold._close_day()
-	expect(threshold.last_report.star_goals == [false, true, true] and threshold.last_report.completion_required == 3, "STARS: 恰好达到完餐门槛可得第三星，日结晚于午夜不影响")
+	expect(threshold.last_report.star_goals == [false, true, true] and threshold.last_report.wait_penalty_free == 8 and threshold.last_report.completion_required == 6, "STARS: 无扣分 80% 和午夜前完餐 60% 的边界均达标")
 	var kitchen_delay = food_fixture()
 	kitchen_delay.tick = 400
 	kitchen_delay._terminal(kitchen_delay.customers[1], "F")
@@ -673,7 +745,7 @@ func execute() -> void:
 	expect(zero_rep.reputation==0 and zero_rep.stats.wait_penalty_raw==1 and zero_rep.stats.wait_penalty_actual==0,"ECON-06: 零声望记原始扣分")
 	var timeout = food_fixture()
 	for i in range(1200): timeout.step()
-	expect(timeout.stats.wait_penalty_raw==4 and timeout.customers[1].terminal=="F" and timeout.orders[1].status=="CANCELLED","GUEST-02: 四圈扣分后超时取消")
+	expect(timeout.stats.wait_penalty_raw==4 and timeout.stats.wait_penalty_guests==1 and timeout.customers[1].terminal=="F" and timeout.orders[1].status=="CANCELLED","GUEST-02: 四圈扣分计同一位客人，超时取消")
 	var thug = food_fixture("thug")
 	var thug_rules = thug.guest_defs.thug
 	expect(thug.customers[1].next_penalty == Rules.ticks(15.0 * float(thug_rules.food_cycle_multiplier), thug.tick_ms) and thug_rules.unlimited_food_wait and thug_rules.food_penalty_per_cycle == 3, "GUEST-06: 地痞等餐不限次数，每轮扣三点")
@@ -730,7 +802,7 @@ func execute() -> void:
 	while late.phase=="DAY": late.step()
 	expect(late.last_report.completed==1 and late.last_report.funnel.C==0,"FLOW-07b: 收尾时自然用餐完成后结账")
 	var event = Sim.new()
-	event.day = 20
+	event.day = 19
 	event.start_day()
 	var daily_events = event.events_for()
 	var base = event._regular_counts(daily_events.filter(func(item): return item.id != "bad_weather"))
@@ -817,30 +889,34 @@ func execute() -> void:
 		if not run_day(full): full_ok=false; break
 		if i<27 and not full.continue_night().ok: full_ok=false; break
 	expect(full_ok and full.last_report.result=="WIN" and full.day==28 and not full.continue_night().ok,"ECON-03: 28天四笔租金及最终胜利流程（高现金夹具）")
-	for chapter_id in ["street_corner", "courtyard_dinner"]:
-		var week = Sim.new(Catalog.load_all(chapter_id))
-		var week_ok = week.catalog.errors.is_empty()
-		for day in range(1, 8):
-			if not week_ok: break
-			var plot = week.next_land_plot()
-			if not plot.is_empty() and week.land_plot_status(plot.id).ok:
-				week_ok = week.unlock_land_plot(plot.id).ok
-			week_ok = week_ok and run_day(week)
-			if day < 7: week_ok = week_ok and week.continue_night().ok
-		expect(week_ok and week.reports.size() == 7 and week.last_report.rent_ok, "CHAPTER: %s 前七天自然现金流程可结算并缴租" % chapter_id)
-		if week_ok and chapter_id == Catalog.DEFAULT_CHAPTER:
-			var rush = week.reports[5]
-			var preview = Sim.new(Catalog.load_all(chapter_id))
-			preview.day = 6
-			preview.start_day()
-			var counts = preview._regular_counts(preview.events_for().filter(func(item): return not item.has("arrival_peak")))
-			expect(rush.planned == counts.normal + counts.rare + 2 * counts["2"] + 4 * counts["4"] and rush.completion_target == 75, "EVENT: %s 午市高峰重排到店时段" % chapter_id)
+	var week = Sim.new(Catalog.load_all())
+	var week_ok = week.catalog.errors.is_empty()
+	for day in range(1, 8):
+		if not week_ok: break
+		var plot = week.next_land_plot()
+		if not plot.is_empty() and week.land_plot_status(plot.id).ok:
+			week_ok = week.unlock_land_plot(plot.id).ok
+		week_ok = week_ok and run_day(week)
+		if day < 7: week_ok = week_ok and week.continue_night().ok
+	expect(week_ok and week.reports.size() == 7 and week.last_report.rent_ok, "CHAPTER: 前七天自然现金流程可结算并缴租")
+	if week_ok:
+		var groups = week.guest_affinity
+		var records = week.last_report.guest_affinity
+		expect(groups.overall("students", records) > 50.0 and groups.overall("commuters", records) < 50.0 and groups.overall("seniors", records) < 50.0, "AFFINITY: 首周只供应家常饭时各客群有实际分化")
+		var rush = week.reports[4]
+		var preview = Sim.new(Catalog.load_all())
+		preview.day = 5
+		preview.last_report = week.reports[3]
+		preview.start_day()
+		var counts = preview._regular_counts(preview.events_for().filter(func(item): return not item.has("arrival_peak")))
+		var visits = preview._regular_visits(counts, preview._rng("customer_types"))
+		var people = visits.reduce(func(total, visit): return total + visit.size(), 0)
+		expect(rush.planned == people and rush.completion_target == 60, "EVENT: 午市高峰按当日客群客流重排到店时段")
 	var rush_plan = Sim.new()
-	rush_plan.day = 6
+	rush_plan.day = 5
 	rush_plan.start_day()
 	var clustered = rush_plan.arrival_plan.filter(func(visit): return int(visit.tick) >= 600 and int(visit.tick) < 1000)
 	expect(clustered.size() == roundi(rush_plan.arrival_plan.size() * 0.45), "EVENT: 首个午市 12:00–14:00 命中配置比例")
-	verify_courtyard_layout()
 	var deterministic_a = Sim.new()
 	var deterministic_b = Sim.new()
 	run_day(deterministic_a)

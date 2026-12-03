@@ -7,7 +7,6 @@ signal return_requested
 signal history_requested
 
 const Style = preload("res://scripts/ui/style.gd")
-const Book = preload("res://scripts/core/reservation_book.gd")
 const MajorEventPanel = preload("res://scripts/ui/major_event_panel.gd")
 const Charts = preload("res://scripts/ui/report_charts.gd")
 const Bubble = preload("res://scripts/ui/speech_bubble.gd")
@@ -35,7 +34,8 @@ func populate(report: Dictionary, previous: Dictionary, catalog: Dictionary, not
 	var goals = HBoxContainer.new()
 	add_child(goals)
 	_add_goal(goals, "零拒客", "所有计划到店者均进入餐厅", report.star_goals[0])
-	_add_goal(goals, "无等餐扣分", "没有等餐扣分或超时", report.star_goals[1])
+	_add_goal(goals, "等餐无扣分 %d/%d · ≥%d%%" % [report.wait_penalty_free, report.planned, report.wait_penalty_free_target],
+		"到店客人中，至少 %d%% 没有触发等餐扣分" % int(report.wait_penalty_free_target), report.star_goals[1])
 	_add_goal(goals, "午夜前完餐 %d/%d · ≥%d%%" % [report.get("completed_before_midnight", report.completed), report.planned, report.completion_target],
 		"午夜前至少 %d 人完餐" % int(report.completion_required), report.star_goals[2])
 	for goal in report.get("major_event_goals", []):
@@ -43,24 +43,20 @@ func populate(report: Dictionary, previous: Dictionary, catalog: Dictionary, not
 		if goal.finished:
 			progress += " · 获得 " + MajorEventPanel.reward_text(goal.reward) if goal.success else " · 已结束"
 		Style.readout(self, "star" if goal.success else "star_outline", progress, "重大事件限时任务", Style.GOLD, 15)
-	if report.has("quality_inspection"):
-		var result = report.quality_inspection
+	for result in report.get("quality_inspections", {}).values():
 		var result_text = "品质 %.0f%% · 声望 %+d" % [float(result.quality) * 100, int(result.change)]
 		if int(result.served) < int(result.expected):
 			result_text = "上餐 %d/%d · 声望 %+d" % [int(result.served), int(result.expected), int(result.change)]
 		if int(result.change) != int(result.assessed):
 			result_text += "（评定 %+d）" % int(result.assessed)
 		var color = Style.RED if int(result.assessed) < 0 else (Style.GREEN if int(result.assessed) > 0 else Style.MUTED)
-		var inspection_line = Style.readout(self, "alert", "食品安全检查 · " + result_text, "评定声望 %+d" % int(result.assessed), color, 15)
+		var inspection_line = Style.readout(self, "alert", str(result.name) + " · " + result_text, "评定声望 %+d" % int(result.assessed), color, 15)
 		inspection_line.mouse_filter = Control.MOUSE_FILTER_PASS
 	_add_report_views(report, previous, catalog, notices, guide_line, archive)
 	if int(report.rent_amount) > 0:
 		var shortfall = int(report.rent_amount) - int(report.gold_after)
 		var status = "已缴清" if report.rent_ok else "还差 %d$，章节结束" % shortfall
 		add_child(Style.text("周租 %d$ · %s" % [report.rent_amount, status], 15, Style.MUTED if report.rent_ok else Style.RED, true))
-	if report.has("chapter_review"):
-		var review = report.chapter_review
-		Style.readout(self, "trophy", "%s · %s" % [review.title, review.finale], "庭院晚宴章末评价", Style.GOLD)
 	if archive: return
 	var actions = HBoxContainer.new()
 	add_child(actions)
@@ -177,44 +173,6 @@ func _add_report_views(report: Dictionary, previous: Dictionary, catalog: Dictio
 		note.name = "ReportGuide"
 		guide.add_child(note)
 		note.set_line("阿禾 · 收摊手记", guide_line, "waiter")
-	if report.has("base_meals"): _add_reservations(views, report)
-
-func _add_reservations(views: TabContainer, report: Dictionary) -> void:
-	var page = VBoxContainer.new()
-	page.name = "预约"
-	views.add_child(page)
-	var amounts = HBoxContainer.new()
-	page.add_child(amounts)
-	for category in [["基础餐费", "base_meals"], ["品质溢价", "quality_premiums"], ["履约加价", "fulfillment_bonus"]]:
-		var total = _data_card(amounts)
-		total.add_child(Style.text(category[0], 13, Style.MUTED))
-		total.add_child(Style.text("%d $" % int(report.get(category[1], 0)), 19, Style.GOLD))
-	if int(report.get("desserts_sold", 0)) > 0:
-		page.add_child(Style.text("甜点加点 %d 份 · %d 金币" % [int(report.desserts_sold), int(report.dessert_income)], 13, Style.MUTED))
-	var grades = {"full": "按约完成", "partial": "基础完成", "failed": "未完成"}
-	for contract in report.get("contracts", []):
-		var reason = str(contract.get("reason", ""))
-		if int(contract.tables) < 2 and reason.is_empty(): continue
-		var payout = " · 加价 %d 金币" % int(contract.bonus) if int(contract.bonus) > 0 else ""
-		var outcome = grades[contract.grade] if reason.is_empty() else reason
-		page.add_child(Style.text("%s · 整单%s%s" % [contract.name, outcome, payout], 14, Style.GOLD, true))
-	for booking in report.get("reservations", []):
-		var item = _data_card(page)
-		var title = HBoxContainer.new()
-		item.add_child(title)
-		var name_label = Style.text("%s · %s" % [booking.name, booking.recipe], 16)
-		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		title.add_child(name_label)
-		var color = Style.GREEN if booking.grade == "full" else (Style.GOLD if booking.grade == "partial" else Style.RED)
-		title.add_child(Style.text(grades[booking.grade], 15, color))
-		var detail = "%s · %s · 等位 %.1f 秒" % [booking.room, booking.slot, float(booking.wait_seconds)]
-		if int(booking.last_served) >= 0:
-			detail += " · %s 上齐 / %s 截止 · 间隔 %.1f 秒 · 品质 %d%%" % [Book.time_text(int(booking.last_served)), Book.time_text(int(booking.serve_by)), float(booking.spread_seconds), roundi(float(booking.quality) * 100.0)]
-		item.add_child(Style.text(detail, 13, Style.MUTED, true))
-		var revenue = "餐费 %d  ·  品质 +%d" % [int(booking.base), int(booking.premium)]
-		if not booking.get("shared_reward", false): revenue += "  ·  履约 +%d" % int(booking.bonus)
-		item.add_child(Style.text(revenue + " 金币", 13, Style.INK))
-		if not str(booking.reason).is_empty(): item.add_child(Style.text(booking.reason, 13, color, true))
 
 func _data_card(parent: Control) -> VBoxContainer:
 	var card = Style.card()
@@ -403,10 +361,11 @@ func _add_details(details: VBoxContainer, report: Dictionary, previous: Dictiona
 	_detail_pair(kitchen, "完餐与增益", "%+d" % earned)
 	_detail_pair(kitchen, "等餐扣分", str(-wait_loss))
 	_detail_pair(kitchen, "品质扣分", str(-quality_loss))
-	var inspection = report.get("quality_inspection", {})
-	var inspection_change = int(inspection.get("change", 0))
-	if not inspection.is_empty():
-		_detail_pair(kitchen, "食品安全检查", "%+d" % inspection_change)
+	var inspection_change := 0
+	for inspection in report.get("quality_inspections", {}).values():
+		var change = int(inspection.change)
+		inspection_change += change
+		_detail_pair(kitchen, str(inspection.name), "%+d" % change)
 	var reward = int(report.reputation_change) - earned + wait_loss + quality_loss - inspection_change
 	if reward != 0:
 		_detail_pair(kitchen, "活动奖励", "%+d" % reward)

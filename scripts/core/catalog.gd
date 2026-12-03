@@ -4,24 +4,28 @@ const Grid = preload("res://scripts/core/layout.gd")
 const Rules = preload("res://scripts/core/rules.gd")
 const Decor = preload("res://scripts/core/decoration_effects.gd")
 const Trophies = preload("res://scripts/core/trophies.gd")
+const GuestAffinity = preload("res://scripts/core/guest_affinity.gd")
 
 const DEFAULT_CHAPTER = "street_corner"
 
 static func chapter_options() -> Array:
 	var options = JSON.parse_string(FileAccess.get_file_as_string("res://data/chapters.json"))
-	return options if options is Array else []
+	if not options is Array: return []
+	return options.filter(func(entry): return entry is Dictionary and entry.has_all(["id", "name", "summary"]))
 
 static func load_all(chapter_id: String = DEFAULT_CHAPTER) -> Dictionary:
 	var result = {"chapter": {}, "recipes": {}, "buffs": {}, "guests": {}, "relics": {}, "decorations": {}, "errors": []}
 	var option: Dictionary = {}
-	if chapter_id != DEFAULT_CHAPTER:
-		for entry in chapter_options():
-			if str(entry.id) == chapter_id:
-				option = entry
-				break
+	for entry in chapter_options():
+		if str(entry.id) == chapter_id:
+			option = entry
+			break
+	if option.is_empty():
+		result.errors.append("未知章节：" + chapter_id)
+		return result
 	for file_name in ["chapter", "recipes", "buffs", "guests", "relics", "decorations"]:
 		var path = "res://data/%s.json" % file_name
-		if file_name in ["recipes", "guests"]: path = str(option.get(file_name, path))
+		if file_name != "chapter": path = str(option.get(file_name, path))
 		var json = JSON.new()
 		if not FileAccess.file_exists(path):
 			result.errors.append("缺少配置：" + path)
@@ -43,23 +47,21 @@ static func load_all(chapter_id: String = DEFAULT_CHAPTER) -> Dictionary:
 				if result[file_name].has(item.id):
 					result.errors.append("重复 ID：" + str(item.id))
 				result[file_name][item.id] = item
-	if chapter_id != DEFAULT_CHAPTER:
-		var config_path = str(option.get("config", ""))
-		var overrides = JSON.parse_string(FileAccess.get_file_as_string(config_path)) if not config_path.is_empty() else null
+	if not result.errors.is_empty(): return result
+	if option.has("config"):
+		var overrides = JSON.parse_string(FileAccess.get_file_as_string(str(option.config)))
 		if not overrides is Dictionary:
-			result.errors.append("无法加载章节：" + chapter_id)
-		else:
-			for key in overrides:
-				if key == "reservations":
-					result.chapter[key] = overrides[key]
-				elif not result.chapter.has(key):
-					result.errors.append("未知的章节配置项：" + str(key))
-				elif key not in ["initial_layout", "events"] and overrides[key] is Dictionary and result.chapter[key] is Dictionary:
-					result.chapter[key].merge(overrides[key], true)
-				else:
-					result.chapter[key] = overrides[key]
-			result.chapter.id = chapter_id
-	result.errors.append_array(validate(result))
+			result.errors.append("无法加载章节配置：" + chapter_id)
+			return result
+		for key in overrides:
+			if not result.chapter.has(key):
+				result.errors.append("未知的章节配置项：" + str(key))
+			elif key not in ["initial_layout", "events"] and overrides[key] is Dictionary and result.chapter[key] is Dictionary:
+				result.chapter[key].merge(overrides[key], true)
+			else:
+				result.chapter[key] = overrides[key]
+	result.chapter.id = chapter_id
+	if result.errors.is_empty(): result.errors.append_array(validate(result))
 	return result
 
 static func validate(data: Dictionary) -> Array:
@@ -69,7 +71,7 @@ static func validate(data: Dictionary) -> Array:
 		return ["章节配置为空"]
 	for key in ["id","config_version","save_version","chapter_days","day_duration_seconds","simulation_tick_ms","arrival_cutoff_ratio","fast_forward_multiplier","demand_curve","guaranteed_traffic_offer_days","initial_gold","initial_reputation","initial_attributes","attribute_caps","initial_menu","initial_layout","common_guest_template","base_customer_counts","rent_schedule","calendar","events","upgrade_rules","movement","quality_rules","upgrade_unlocks","trophy_zone","land_plots","completion_star_targets","weather"]:
 		if not c.has(key): errors.append("章节缺少字段：" + key)
-	for key in ["buff_shop_weights", "trophy_box", "guest_groups"]:
+	for key in ["buff_shop_weights", "trophy_box", "guest_groups", "guest_cohorts", "guest_affinity_growth", "wait_penalty_free_target"]:
 		if not c.has(key): errors.append("章节缺少字段：" + key)
 	if not errors.is_empty(): return errors
 	for field in ["initial_attributes","attribute_caps","upgrade_rules"]:
@@ -209,6 +211,10 @@ static func validate(data: Dictionary) -> Array:
 		errors.append("模拟时长必须为正")
 	if c.arrival_cutoff_ratio <= 0 or c.arrival_cutoff_ratio > 1:
 		errors.append("到店比例必须在 (0, 1] 内")
+	if not _whole_number(c.wait_penalty_free_target) or c.wait_penalty_free_target < 1 or c.wait_penalty_free_target > 100:
+		errors.append("等餐闪星目标百分比无效")
+	if not _valid_affinity_growth(c.guest_affinity_growth, int(c.chapter_days)):
+		errors.append("客群成长曲线必须从第 1 天开始，并按日期递增")
 	if not c.completion_star_targets is Array or c.completion_star_targets.is_empty():
 		errors.append("完餐闪星必须配置阶段目标")
 	else:
@@ -246,12 +252,6 @@ static func validate(data: Dictionary) -> Array:
 			errors.append("菜品价格无效（首版基础价值支持0—10000）：" + recipe.id)
 		if recipe.has("featured_day") and (not _whole_number(recipe.featured_day) or int(recipe.featured_day) < int(recipe.offer_from_day) or int(recipe.featured_day) > int(recipe.offer_until_day)):
 			errors.append("菜谱推荐上架日无效：" + recipe.id)
-		if recipe.get("course", "main") not in ["main", "dessert"]:
-			errors.append("菜品类型无效：" + recipe.id)
-		if recipe.get("course", "main") == "dessert":
-			for field in ["eat_seconds", "wait_seconds"]:
-				if not _finite_number(recipe.get(field)) or recipe[field] <= 0:
-					errors.append("甜点用餐或等候时间无效：" + recipe.id)
 		var q = float(recipe.base_quality_multiplier)
 		var qr = c.quality_rules
 		if q < qr.minimum or q > qr.maximum or not is_equal_approx((q - qr.minimum) / qr.step, round((q - qr.minimum) / qr.step)):
@@ -272,19 +272,13 @@ static func validate(data: Dictionary) -> Array:
 			errors.append("装饰范围或效果无效：" + item.id)
 	errors.append_array(_weather_errors(c))
 	errors.append_array(_calendar_errors(c, data.guests))
-	if c.has("reservations"): errors.append_array(_reservation_errors(c, data.guests, data.recipes))
 	var pool_weights = {"normal":0,"rare":0}
 	if c.common_guest_template.payment_multiplier<=0 or c.common_guest_template.payment_multiplier>3:
 		errors.append("首版章节消费倍率须在(0,3]，避免价格中间值溢出")
 	for guest in data.guests.values():
-		if guest.has("preferred_room_type") and not c.get("reservations", {}).get("rooms", []).any(func(room): return room.get("type") == guest.preferred_room_type):
-			errors.append("客人偏好房型无效：" + guest.id)
 		var weights = guest.get("dish_weights", {})
-		var dessert = guest.get("dessert_chance", 0.0)
 		if not weights is Dictionary or weights.keys().any(func(id): return not data.recipes.has(id) or not _whole_number(weights[id]) or int(weights[id]) <= 0):
 			errors.append("客人菜品偏好无效：" + guest.id)
-		if not _finite_number(dessert) or float(dessert) < 0 or float(dessert) > 1:
-			errors.append("客人加点概率无效：" + guest.id)
 		var window = guest.get("arrival_window", {})
 		if not window is Dictionary:
 			errors.append("客群到店时段无效：" + guest.id)
@@ -303,112 +297,58 @@ static func validate(data: Dictionary) -> Array:
 			errors.append("客人奖励不能为负")
 	if pool_weights.normal<=0 or pool_weights.rare<=0:
 		errors.append("普通与稀有客人池必须有正权重")
+	errors.append_array(_guest_cohort_errors(c.guest_cohorts, data.guests, data.recipes))
 	return errors
 
-static func _reservation_errors(chapter: Dictionary, guests: Dictionary, recipes: Dictionary) -> Array:
-	var rules = chapter.reservations
-	if not rules is Dictionary or not rules.has_all(["slots", "rooms", "offers", "advance_days", "second_booking_day", "hold_seconds", "seat_grace_seconds", "max_wait_seconds", "cleanup_seconds"]):
-		return ["预约配置缺少字段"]
-	if not _whole_number(rules.advance_days) or int(rules.advance_days) < 1 or not _whole_number(rules.second_booking_day) or int(rules.second_booking_day) < 1 or int(rules.second_booking_day) > int(chapter.chapter_days):
-		return ["预约日期范围无效"]
-	for field in ["hold_seconds", "seat_grace_seconds", "max_wait_seconds", "cleanup_seconds"]:
-		if not _finite_number(rules[field]) or float(rules[field]) <= 0: return ["预约时限无效"]
-	if rules.seat_grace_seconds >= rules.max_wait_seconds: return ["带位宽限需早于等位上限"]
-	if not rules.slots is Array or rules.slots.size() != 2 or not rules.rooms is Array or rules.rooms.is_empty() or not rules.offers is Array or rules.offers.is_empty():
-		return ["预约场次、包间或报价无效"]
-	var slots = {}
-	var previous = 540
-	var previous_progress = 0.0
-	for slot in rules.slots:
-		if not slot is Dictionary or not slot.has_all(["id", "name", "minute", "shift_progress"]) or not slot.id is String or slot.id.is_empty() or "/" in slot.id or slots.has(slot.id) or not _whole_number(slot.minute) or int(slot.minute) <= previous:
-			return ["预约场次时间或标识无效"]
-		if not _finite_number(slot.shift_progress) or float(slot.shift_progress) <= previous_progress or float(slot.shift_progress) >= float(chapter.arrival_cutoff_ratio) or int(slot.minute) >= 1260:
-			return ["预约场次须按顺序安排在停止接客前"]
-		var arrival = float(slot.shift_progress) * float(chapter.day_duration_seconds)
-		if arrival < float(rules.hold_seconds): return ["预约留位不能早于开店"]
-		if arrival + float(rules.max_wait_seconds) >= float(chapter.day_duration_seconds) * 1.25:
-			return ["预约等位须在午夜前结束"]
-		previous = int(slot.minute)
-		previous_progress = float(slot.shift_progress)
-		slots[slot.id] = true
-	var room_ids = {}
-	var room_areas = []
-	var room_types = {}
-	for room in rules.rooms:
-		if not room is Dictionary or not room.has_all(["id", "name", "type", "capacity", "bounds"]) or not room.id is String or room.id.is_empty() or "/" in room.id or room_ids.has(room.id) or not _whole_number(room.capacity) or int(room.capacity) not in [2, 4]:
-			return ["预约房间标识或容量无效"]
-		var bounds = room.bounds
-		if not bounds is Dictionary or not bounds.has_all(["left", "top", "right", "bottom"]) or not ["left", "top", "right", "bottom"].all(func(edge): return _whole_number(bounds[edge])):
-			return ["预约房间边界无效"]
-		var area = Grid.bounds_rect(bounds)
-		var layout = chapter.initial_layout
-		if not area.has_area() or not Rect2i(0, 0, int(layout.width), int(layout.height)).encloses(area) or room_areas.any(func(other): return area.intersects(other)):
-			return ["预约房间越界或重叠"]
-		if room.has("plot") and not chapter.land_plots.any(func(plot): return plot.id == room.plot):
-			return ["预约房间的地块不存在"]
-		if not _finite_number(room.get("extra_service_seconds", 0)) or float(room.get("extra_service_seconds", 0)) < 0:
-			return ["预约房间的服务时间无效"]
-		if not _whole_number(room.get("from_day", 1)) or int(room.get("from_day", 1)) < 1 or int(room.get("from_day", 1)) > int(chapter.chapter_days):
-			return ["预约房态开放日无效"]
-		room_ids[room.id] = true
-		room_areas.append(area)
-		room_types[[room.type, int(room.capacity)]] = true
-	var offers = {}
-	var story = rules.get("story", {})
-	var story_error = _story_error(story, chapter, guests)
-	if not story_error.is_empty(): return [story_error]
-	for offer in rules.offers + story.get("templates", []):
-		if not offer is Dictionary or not offer.has_all(["id", "name", "guest", "size", "room_type", "stay_seconds", "terms"]) or not offer.id is String or offer.id.is_empty() or "/" in offer.id or offers.has(offer.id) or not guests.has(offer.guest):
-			return ["预约报价标识或客人无效"]
-		if not _whole_number(offer.size) or not room_types.has([offer.room_type, int(offer.size)]) or not _whole_number(offer.get("from_day", 1)) or int(offer.get("from_day", 1)) < 1 or int(offer.get("from_day", 1)) > int(chapter.chapter_days) or not _finite_number(offer.stay_seconds) or offer.stay_seconds <= 0:
-			return ["预约报价的房型、人数或时限无效"]
-		if not valid_booking_terms(offer.terms, float(chapter.quality_rules.maximum)):
-			return ["预约上菜时限、品质或加价无效"]
-		if not offer.get("recipes", []) is Array or offer.get("recipes", []).any(func(id): return not recipes.has(id) or recipes[id].get("course", "") == "dessert"):
-			return ["预约可选主菜无效"]
-		if not offer.get("other_room_types", []) is Array or offer.get("other_room_types", []).any(func(type): return not room_types.has([type, int(offer.size)])):
-			return ["预约备选房型无效"]
-		if not offer.get("slots", []) is Array or offer.get("slots", []).any(func(id): return not slots.has(id)):
-			return ["预约限制场次无效"]
-		offers[offer.id] = true
-	return []
+static func _valid_affinity_growth(curve: Variant, last_day: int) -> bool:
+	if not curve is Array or curve.is_empty(): return false
+	var previous_day := 0
+	for stage in curve:
+		if not stage is Dictionary or not _whole_number(stage.get("from_day")) or not _finite_number(stage.get("rate")):
+			return false
+		if (previous_day == 0 and int(stage.from_day) != 1) or int(stage.from_day) <= previous_day or int(stage.from_day) > last_day:
+			return false
+		if stage.rate <= 0 or stage.rate > 1: return false
+		previous_day = int(stage.from_day)
+	return true
 
-static func _story_error(story: Variant, chapter: Dictionary, guests: Dictionary) -> String:
-	if not story is Dictionary: return "章节邀约配置无效"
-	if story.is_empty(): return ""
-	var days = ["trial_day", "formal_day", "writer_day", "final_quote_day", "final_service_day"]
-	var prior = 0
-	for field in days:
-		if not _whole_number(story.get(field)) or int(story[field]) <= prior or int(story[field]) > int(chapter.chapter_days):
-			return "章节邀约开放日无效"
-		prior = int(story[field])
-	for field in ["quote_days", "lead_days", "retry_bookings", "regular_interval", "recommendation_days", "recommendation_target"]:
-		if not _whole_number(story.get(field)) or int(story[field]) <= 0: return "章节邀约等待期无效"
-	if int(story.recommendation_target) > int(story.recommendation_days): return "专栏推荐达标桌数无效"
-	if not _finite_number(story.get("review_basic")) or not _finite_number(story.get("review_recommended")) or float(story.review_basic) < float(chapter.quality_rules.minimum) or float(story.review_recommended) <= float(story.review_basic) or float(story.review_recommended) > float(chapter.quality_rules.maximum):
-		return "专栏试菜品质线无效"
-	if not story.get("templates") is Array: return "章节邀约缺少报价模板"
-	var required = ["theater_trial", "theater_single", "theater_double", "theater_renewal", "theater_regular", "writer_visit", "writer_tasting", "writer_recommendation", "menu_finale", "theater_finale", "regular_finale"]
-	for template in story.templates:
-		if not template is Dictionary or not template.get("id") in required or template.get("stage") not in ["trial", "formal", "renewal", "regular", "review", "tasting", "recommended", "finale"]:
-			return "章节邀约报价模板无效"
-		if not _whole_number(template.get("tables", 1)) or int(template.get("tables", 1)) not in [1, 2]: return "章节邀约桌数无效"
-		if template.has("lead_guest") and guests.get(template.lead_guest, {}).get("rarity", "") != "special": return "首位预约来客无效"
-		required.erase(template.id)
-	if not required.is_empty(): return "章节邀约缺少报价模板"
-	return ""
-
-static func valid_booking_terms(terms: Variant, max_quality: float) -> bool:
-	if not terms is Dictionary or not terms.has_all(["serve_seconds", "sync_seconds", "quality_min", "bonus"]): return false
-	for field in ["serve_seconds", "sync_seconds", "quality_min", "bonus"]:
-		if not _finite_number(terms[field]) or terms[field] < 0: return false
-	return terms.serve_seconds > 0 and terms.sync_seconds < terms.serve_seconds and terms.quality_min <= max_quality and _whole_number(terms.bonus)
+static func _guest_cohort_errors(groups: Variant, guests: Dictionary, recipes: Dictionary) -> Array:
+	if not groups is Array or groups.is_empty(): return ["章节客群配置不能为空"]
+	var errors := []
+	var ids := {}
+	var assigned := {}
+	for group in groups:
+		if not group is Dictionary or not group.has_all(["id", "name", "color", "portrait", "members", "rare_guests", "budget_min", "budget_max", "service_seconds", "quality_target", "favorite_dishes", "weights"]):
+			errors.append("客群配置缺少字段")
+			continue
+		var id = str(group.id)
+		if not id.is_valid_identifier() or ids.has(id) or str(group.name).is_empty() or not Color.html_is_valid(str(group.color)):
+			errors.append("客群名称、颜色或 ID 无效：" + id)
+		ids[id] = true
+		if not _whole_number(group.budget_min) or not _whole_number(group.budget_max) or group.budget_min < 0 or group.budget_min > group.budget_max:
+			errors.append("客群预算无效：" + id)
+		if not _finite_number(group.service_seconds) or group.service_seconds <= 0 or not _finite_number(group.quality_target) or group.quality_target <= 0:
+			errors.append("客群速度或品质要求无效：" + id)
+		if not group.weights is Dictionary or GuestAffinity.DIMENSIONS.any(func(key): return not _finite_number(group.weights.get(key)) or group.weights[key] <= 0):
+			errors.append("客群好感权重无效：" + id)
+		if not group.favorite_dishes is Array or group.favorite_dishes.any(func(dish): return not recipes.has(dish)):
+			errors.append("客群偏好菜谱无效：" + id)
+		if not group.members is Array or group.members.is_empty() or not group.rare_guests is Array:
+			errors.append("客群成员或关联稀有客配置无效：" + id)
+			continue
+		if group.portrait not in group.members:
+			errors.append("客群画像需使用本群角色：" + id)
+		for type in group.members + group.rare_guests:
+			if not guests.has(type) or guests[type].rarity == "special" or assigned.has(type) or (type in group.rare_guests and guests[type].rarity != "rare"):
+				errors.append("客群来客配置无效或重复：" + str(type))
+			assigned[type] = true
+	return errors
 
 static func _layout_region_errors(layout: Dictionary) -> Array:
 	var errors = []
-	for key in ["floor_regions", "staff_only_regions", "courtyard"]:
+	for key in ["floor_regions", "staff_only_regions"]:
 		if not layout.has(key): continue
-		var regions = [layout[key]] if key == "courtyard" else layout[key]
+		var regions = layout[key]
 		if not regions is Array or regions.is_empty():
 			errors.append("布局区域配置为空或无效：" + key)
 			continue
@@ -509,14 +449,22 @@ static func _calendar_errors(chapter: Dictionary, guests: Dictionary) -> Array:
 			var inspection = event.quality_inspection
 			if not inspection is Dictionary or not inspection.has_all(["neutral_quality", "reputation_per_percentage_point", "limit"]) or not has_guest or not visits_valid or visits.size() != 1 or not _finite_number(inspection.neutral_quality) or inspection.neutral_quality <= 0.0 or not _whole_number(inspection.reputation_per_percentage_point) or inspection.reputation_per_percentage_point < 1 or not _whole_number(inspection.limit) or inspection.limit < 50:
 				errors.append("食品安全检查规则无效：" + str(entry.event))
+		if event.has("cohort_payment"):
+			var bonus = event.cohort_payment
+			if not bonus is Dictionary or not _whole_number(bonus.get("day_offset")) or bonus.day_offset < 0 or bonus.day_offset >= length or not _finite_number(bonus.get("min_affinity")) or bonus.min_affinity < 0 or bonus.min_affinity >= 100 or not _finite_number(bonus.get("payment_pct")) or bonus.payment_pct <= 0 or bonus.payment_pct > 1:
+				errors.append("客群付款活动的日期、好感或收益倍率无效：" + str(entry.event))
 	return errors
 
 static func _notice_errors(event: Dictionary, id: String) -> Array:
 	if not event.notice is Dictionary: return ["重大事件公告格式无效：" + id]
 	var errors = []
 	var art = str(event.notice.get("art", ""))
-	if (art.is_empty() and not event.has("quality_inspection")) or (not art.is_empty() and not ResourceLoader.exists(art) and not FileAccess.file_exists(art)):
+	if not art.is_empty() and not ResourceLoader.exists(art) and not FileAccess.file_exists(art):
 		errors.append("重大事件海报缺失：" + id)
+	if event.notice.has("accent") and not Color.html_is_valid(str(event.notice.accent)):
+		errors.append("重大事件主题色无效：" + id)
+	if not event.notice.get("declinable", false) is bool:
+		errors.append("重大事件的可拒绝设置无效：" + id)
 	var traffic = event.get("traffic", {})
 	if not traffic is Dictionary:
 		errors.append("事件客流倍率格式无效：" + id)

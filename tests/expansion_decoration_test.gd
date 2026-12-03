@@ -1,6 +1,5 @@
 extends SceneTree
 
-const Catalog = preload("res://scripts/core/catalog.gd")
 const Sim = preload("res://scripts/core/simulation.gd")
 const Grid = preload("res://scripts/core/layout.gd")
 const Decor = preload("res://scripts/core/decoration_effects.gd")
@@ -15,8 +14,6 @@ func check(ok: bool, description: String) -> void:
 		push_error(description)
 
 func _initialize() -> void:
-	for chapter in ["street_corner", "courtyard_dinner"]:
-		check(Catalog.load_all(chapter).errors.is_empty(), "章节配置有效 " + chapter)
 	var sim = Sim.new()
 	if not sim.catalog.errors.is_empty():
 		quit(1)
@@ -92,7 +89,8 @@ func _initialize() -> void:
 	check(restored.restore_state(JSON.parse_string(JSON.stringify(sim.export_state()))).ok, "重复装饰、朝向和位置随存档恢复")
 	check(sim.start_day().ok, "新布局正式营业")
 	check(is_equal_approx(sim.guest_eating_duration("normal", "table_1"), 8.0 * .82), "局部用餐时间进入真实模拟")
-	check(sim.meal_price("starter_rice", 1.0, sim.modifiers, {}, "table_1") == 26, "局部金币进入真实结账")
+	var expected_price = Rules.payment(24, 1.0, float(sim.modifiers.price_pct) + .12, 1.0, int(sim.modifiers.flat_gold))
+	check(sim.meal_price("starter_rice", 1.0, sim.modifiers, {}, "table_1") == expected_price, "局部金币进入真实结账")
 
 	check(is_equal_approx(sim.fixture_bonus(table.facility_id, "table_quality"), .15) and sim.fixture_bonus(table.facility_id, "table_reputation") == 1.0, "桌边品质和声望范围分别生效")
 	check(sim.fixture_bonus("gift_table_e1", "group_base_gold") == 2.0 and sim.fixture_bonus("gift_table_e3", "group_base_gold") == 0.0, "基础餐费装饰只作用于多人桌")
@@ -146,6 +144,6 @@ func verify_inspection(levels: int, expected: int) -> void:
 	check(is_equal_approx(sim.guest_eating_duration("food_inspector"), 48.0), "检查员用餐时间为 600%")
 	while sim.phase == "DAY" and sim.tick < 6000:
 		sim.step()
-	var result = sim.last_report.get("quality_inspection", {})
+	var result = sim.last_report.get("quality_inspections", {}).get("food_inspection", {})
 	check(sim.phase == "REPORT" and result.get("served") == 4 and result.get("assessed") == expected and result.get("change") == expected and sim.invariant_errors().is_empty(),
 		"真实出餐与检查结算 " + str(expected) + " " + str(result))

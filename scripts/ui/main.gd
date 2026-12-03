@@ -15,9 +15,9 @@ const ModalFrame = preload("res://scripts/ui/modal_frame.gd")
 const ServiceFeedback = preload("res://scripts/ui/service_feedback.gd")
 const Guide = preload("res://scripts/ui/restaurant_guide.gd")
 const ReportPanel = preload("res://scripts/ui/report_panel.gd")
-const ReservationBoard = preload("res://scripts/ui/reservation_board.gd")
 const ReportHistory = preload("res://scripts/ui/report_history.gd")
 const GuestProfile = preload("res://scripts/ui/guest_profile.gd")
+const GuestAffinityPanel = preload("res://scripts/ui/guest_affinity_panel.gd")
 const InspectorBonuses = preload("res://scripts/ui/inspector_bonuses.gd")
 const MajorEventPanel = preload("res://scripts/ui/major_event_panel.gd")
 const KeyBindings = preload("res://scripts/ui/key_bindings.gd")
@@ -47,8 +47,6 @@ var accumulator = 0.0
 var refresh_timer = 0.0
 var opening_check_revision := -1
 var opening_issue := ""
-var reservation_conflict := {}
-var reservation_board: ReservationBoard
 var status_timer = 0.0
 var fast_forward = false
 var report_shown_day = -1
@@ -73,6 +71,8 @@ var pending_major_event := ""
 var major_event_delay := 0.0
 const MAJOR_EVENT_DELAY := 3.0
 const SPECIAL_NOTICE_SECONDS := 4.5
+const SPECIAL_NOTICE_WIDTH := 309.0
+const NOTICE_RIGHT := -72.0
 const MAX_SIM_TICKS_PER_FRAME := 12
 const SIM_FRAME_BUDGET_US := 4800
 var special_notice_motion: Tween
@@ -147,10 +147,7 @@ func _build_interface() -> void:
 	_fill(world)
 	world.move_requested.connect(_move_facility)
 	world.wall_requested.connect(_place_wall)
-	world.drag_started.connect(func():
-		ui.info_panel.hide()
-		_sync_build_tools()
-	)
+	world.drag_started.connect(_clear_inspector)
 	world.inspect_requested.connect(_inspect)
 	world.follow_changed.connect(_sync_follow_button)
 	var hud = CanvasLayer.new()
@@ -234,13 +231,19 @@ func _build_interface() -> void:
 	overlay.add_child(ui.district)
 	_rect(ui.district, -290, 14, -237, 61, 1, 0)
 	ui.district.pressed.connect(world.focus_district)
+	ui.guest_affinity = _icon_button("crowd", "客群")
+	ui.guest_affinity.name = "OpenGuestAffinity"
+	overlay.add_child(ui.guest_affinity)
+	_rect(ui.guest_affinity, -61, 77, -14, 124, 1, 0)
+	ui.guest_affinity.pressed.connect(_show_guest_affinity)
+	ui.guest_affinity.hide()
 	ui.major_event = Style.button("")
 	ui.major_event.name = "MajorEventNotice"
 	ui.major_event.add_theme_stylebox_override("normal", Style.box(Color("953f36"), Style.GOLD, 9, 6))
 	ui.major_event.add_theme_stylebox_override("hover", Style.box(Color("b15846"), Color("ffd597"), 9, 6))
 	ui.major_event.add_theme_stylebox_override("pressed", Style.box(Color("7c382f"), Style.GOLD, 9, 6))
 	overlay.add_child(ui.major_event)
-	_rect(ui.major_event, -201, 77, -17, 133, 1, 0)
+	_rect(ui.major_event, NOTICE_RIGHT - 184, 77, NOTICE_RIGHT, 133, 1, 0)
 	ui.major_event.pivot_offset = Vector2(92, 28)
 	ui.major_event.pressed.connect(_show_major_event)
 	ui.major_event.hide()
@@ -263,12 +266,6 @@ func _build_interface() -> void:
 	overlay.add_child(ui.menu)
 	_rect(ui.menu, -65, -67, -18, -19, 1, 1)
 	ui.menu.pressed.connect(_show_menu_page)
-	ui.reservations = Style.button("预约")
-	ui.reservations.name = "OpenReservations"
-	overlay.add_child(ui.reservations)
-	_rect(ui.reservations, -272, -67, -195, -19, 1, 1)
-	ui.reservations.pressed.connect(_show_reservations)
-	ui.reservations.hide()
 	ui.build = _icon_button("build", "建造")
 	ui.build.name = "OpenBuildInventory"
 	overlay.add_child(ui.build)
@@ -378,7 +375,7 @@ func _process(delta: float) -> void:
 	if status_timer > 0: status_timer -= delta
 	_advance_major_event_popup(delta)
 	var tick_seconds = float(sim.tick_ms) / 1000.0
-	var clock_held = sim.paused or guide.blocks_clock or modal_kind == "report_history"
+	var clock_held = sim.paused or guide.blocks_clock or modal_kind in ["report_history", "guest_affinity"]
 	if sim.phase == "DAY" and not clock_held:
 		var speed = float(sim.chapter.fast_forward_multiplier) if fast_forward else 1.0
 		accumulator = minf(accumulator + delta * speed, tick_seconds * MAX_SIM_TICKS_PER_FRAME)
@@ -417,16 +414,11 @@ func _update_hud() -> void:
 	if sim.phase == "NIGHT" and opening_check_revision != sim.revision:
 		var errors = sim.opening_errors()
 		opening_issue = "" if errors.is_empty() else str(errors[0])
-		var conflicts = sim.reservations.conflicts(sim)
-		reservation_conflict = {} if conflicts.is_empty() else conflicts[0]
 		opening_check_revision = sim.revision
-	var has_conflict = sim.phase == "NIGHT" and not reservation_conflict.is_empty()
-	ui.reservations.text = "预约  !" if has_conflict else "预约"
-	ui.reservations.tooltip_text = reservation_conflict.message if has_conflict else "查看早晚席与包间"
-	if is_instance_valid(reservation_board): reservation_board.refresh_live()
 	ui.open.disabled = sim.phase != "NIGHT" or not opening_issue.is_empty()
 	ui.history.disabled = sim.reports.is_empty()
 	ui.history.tooltip_text = "历史日报" if not ui.history.disabled else "完成首日营业后可查看历史日报"
+	ui.guest_affinity.visible = sim.guest_affinity_unlocked()
 	if sim.phase == "NIGHT":
 		var expected_groups = ["开店 [%s]" % keys.text("open")]
 		var seats = Grid.facilities(sim.layout, "table")
@@ -503,7 +495,7 @@ func _build_special_notice(overlay: Control) -> void:
 	skin.border_color = Color("a77b67")
 	notice.add_theme_stylebox_override("panel", skin)
 	overlay.add_child(notice)
-	_rect(notice, -326, 75, -17, 139, 1, 0)
+	_rect(notice, NOTICE_RIGHT - SPECIAL_NOTICE_WIDTH, 75, NOTICE_RIGHT, 139, 1, 0)
 	var row = HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	notice.add_child(row)
@@ -525,21 +517,18 @@ func _on_guest_moment(id: int, moment: StringName) -> void:
 	var profile = sim.guest_defs[customer.type]
 	if profile.rarity != "special": return
 	var size = int(customer.party_size)
-	if customer.has("booking") and size > 1:
-		ui.special_caption.text = "%s与同行者到店" % profile.name
-	else:
-		ui.special_caption.text = "%s 到店" % profile.name if size == 1 else "%d 位%s同行到店" % [size, profile.name]
+	ui.special_caption.text = "%s 到店" % profile.name if size == 1 else "%d 位%s同行到店" % [size, profile.name]
 	world.follow_actor("g_%d" % id, SPECIAL_NOTICE_SECONDS)
 	_hide_special_notice()
 	var notice = ui.special_notice
 	notice.show()
 	notice.modulate.a = 0.0
-	notice.offset_right = 9
-	notice.offset_left = -300
+	notice.offset_right = NOTICE_RIGHT + 10
+	notice.offset_left = notice.offset_right - SPECIAL_NOTICE_WIDTH
 	special_notice_motion = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	special_notice_motion.tween_property(notice, "modulate:a", 1.0, .24)
-	special_notice_motion.tween_property(notice, "offset_right", -17.0, .24)
-	special_notice_motion.tween_property(notice, "offset_left", -326.0, .24)
+	special_notice_motion.tween_property(notice, "offset_right", NOTICE_RIGHT, .24)
+	special_notice_motion.tween_property(notice, "offset_left", NOTICE_RIGHT - SPECIAL_NOTICE_WIDTH, .24)
 	special_notice_motion.chain().tween_interval(SPECIAL_NOTICE_SECONDS - .48)
 	special_notice_motion.chain().tween_property(notice, "modulate:a", 0.0, .24)
 	special_notice_motion.chain().tween_callback(notice.hide)
@@ -580,13 +569,9 @@ func _command(result: Dictionary, message: String = "已更新") -> bool:
 	if not result.ok:
 		_notice(result.get("error","操作失败"),true)
 		return false
-	var previous_conflict = reservation_conflict
 	_save()
 	_refresh_all()
-	if sim.phase == "NIGHT" and not reservation_conflict.is_empty() and reservation_conflict != previous_conflict:
-		_notice(str(reservation_conflict.message), true)
-	else:
-		_notice(message)
+	_notice(message)
 	return true
 
 func _open_day() -> void:
@@ -752,7 +737,7 @@ func _update_inspector(reveal := false) -> void:
 			var traits = _guest_effect(profile) if profile.rarity != "normal" else ""
 			if profile.get("unlimited_food_wait", false):
 				traits = "会一直等到上菜 · 每轮扣 %d 声望" % int(profile.food_penalty_per_cycle)
-			elif customer.type == "food_inspector":
+			elif sim.chapter.events.get(customer.get("event_id", ""), {}).has("quality_inspection"):
 				traits = "用餐时间为平时的 %d 倍 · 会评价餐品品质" % int(profile.eat_time_multiplier)
 			ui.guest_profile.present(sim, customer, traits, reveal)
 	var rows = ui.info_bonuses.present(sim, bonus_target, guest_definition)
@@ -796,17 +781,14 @@ func _move_facility(id: String, cell: Vector2i) -> void:
 		var index = int(id.get_slice("_", 2))
 		if _command(sim.move_staff(role, index, cell), "员工开店站位已调整。"):
 			world.cancel_placement()
-			_inspect("preview", id)
+			_clear_inspector()
 		return
 	var result = sim.move_facility(id, cell, world.decor_preview_turns)
 	var merged_size = int(result.get("merged_size", 0))
 	var message = "已合成%s。" % Grid.table_label(merged_size) if merged_size > 0 else "设施位置已调整。"
 	if _command(result, message):
 		world.cancel_placement()
-		if id in ["cashier", "slot", "trophy_shop", "decor_shop"]:
-			_sync_build_tools()
-			return
-		_inspect("facility", str(result.get("facility_id", id)))
+		_clear_inspector()
 		if merged_size > 0: guide.table_merged(merged_size)
 
 func _selected_fixture() -> Dictionary:
@@ -920,7 +902,7 @@ func _sync_major_notice() -> void:
 		pending_major_event = scheduled
 		major_event_delay = MAJOR_EVENT_DELAY
 	var fresh = not major_notice.is_empty() and major_notice.id not in sim.major_event_claims
-	var state = "%s/%s" % [major_notice.id, fresh] if not major_notice.is_empty() else ""
+	var state = "%s/%s/%d" % [major_notice.id, fresh, sim.day] if not major_notice.is_empty() else ""
 	if state == major_notice_state: return
 	major_notice_state = state
 	if major_notice_pulse != null and major_notice_pulse.is_valid(): major_notice_pulse.kill()
@@ -929,6 +911,10 @@ func _sync_major_notice() -> void:
 	if major_notice.is_empty(): return
 	ui.major_event.text = "！重大事件\n" + str(major_notice.name)
 	ui.major_event.tooltip_text = "查看公告与生效规则"
+	if major_notice.has("payout_day"):
+		var remaining = int(major_notice.payout_day) - sim.day
+		ui.major_event.text = ("活动预告" if remaining > 0 else "今日活动") + "\n" + str(major_notice.name)
+		ui.major_event.tooltip_text = "第 %d 天生效" % int(major_notice.payout_day)
 	if fresh:
 		major_notice_pulse = ui.major_event.create_tween().set_loops().set_trans(Tween.TRANS_SINE)
 		major_notice_pulse.tween_property(ui.major_event, "scale", Vector2.ONE * 1.06, .43)
@@ -952,14 +938,22 @@ func _show_major_event() -> void:
 	var box = _new_modal("major_event", str(event.name), 916)
 	var notice = MajorEventPanel.new()
 	box.add_child(notice)
-	notice.populate(event, sim.event_challenge(event), event.id in sim.major_event_claims, sim.guest_defs.get(event.get("special_guest", ""), {}))
+	var names := PackedStringArray()
+	for id in sim.eligible_event_cohorts(event): names.append(str(sim.guest_affinity.groups[id].name))
+	var context = {"day": sim.day, "can_decline": sim.can_decline_major_event(event), "eligible_names": names}
+	notice.populate(event, sim.event_challenge(event), event.id in sim.major_event_claims, sim.guest_defs.get(event.get("special_guest", ""), {}), context)
 	notice.confirmed.connect(_confirm_major_event.bind(str(event.id)))
+	notice.declined.connect(_decline_major_event.bind(str(event.id)))
 
 func _confirm_major_event(id: String) -> void:
 	var result = sim.confirm_major_event(id)
 	var grant = result.get("grant", {})
 	var message = "已查看重大事件" if grant.is_empty() else "收到 " + MajorEventPanel.reward_text(grant)
 	if _command(result, message): _close_modal(true, true)
+
+func _decline_major_event(id: String) -> void:
+	if _command(sim.decline_major_event(id), "已选择不参加本次活动。"):
+		_close_modal(true, true)
 
 func _unlock_land(id: String) -> void:
 	if _command(sim.unlock_land_plot(id), "地块已解锁"):
@@ -1106,7 +1100,6 @@ func _sync_build_dock() -> void:
 	ui.open.visible = night and not building
 	ui.menu.visible = night and not building
 	ui.build.visible = night and not building
-	ui.reservations.visible = sim.reservations.enabled() and sim.phase in ["NIGHT", "DAY"] and not building
 	ui.trophy_bag.visible = sim.trophy_shop_unlocked() and sim.phase != "REPORT"
 	var bag_left = -330 if building else -183
 	var bag_bottom = -21 - world.bottom_inset if building else -19.0
@@ -1384,15 +1377,8 @@ func _buy(index: int) -> void:
 		guide.inline_note(box, "menu_full", "换下的菜谱会留在收藏，以后还能换回。")
 		for index_to_replace in sim.menu.size():
 			var replace = Style.button("替换 " + sim.recipes[sim.menu[index_to_replace]].name, true)
-			var issue = sim.menu_slot_issue(index_to_replace, str(offer.id))
-			replace.disabled = not issue.is_empty()
-			replace.tooltip_text = issue
 			replace.pressed.connect(_commit_purchase.bind(index, index_to_replace))
 			box.add_child(replace)
-		if sim.reservations.enabled():
-			var collect = Style.button("购买并收入收藏")
-			collect.pressed.connect(_commit_purchase.bind(index, -1, true))
-			box.add_child(collect)
 	else:
 		var confirm = Style.button("购买并上架", true)
 		confirm.pressed.connect(_commit_purchase.bind(index, -1))
@@ -1401,45 +1387,18 @@ func _buy(index: int) -> void:
 	back.pressed.connect(_show_purchase_page)
 	box.add_child(back)
 
-func _commit_purchase(index: int, slot: int, collect := false) -> void:
-	if _command(sim.buy_offer(index, slot, collect), "新菜谱已收入收藏。" if collect else "新菜谱已上架。"):
+func _commit_purchase(index: int, slot: int) -> void:
+	if _command(sim.buy_offer(index, slot), "新菜谱已上架。"):
 		_show_purchase_page()
 
-func _show_reservations() -> void:
-	if not sim.reservations.enabled() or sim.phase not in ["NIGHT", "DAY"]: return
-	var box = _new_modal("reservations", "庭院晚宴 · 预约房态", 980)
-	reservation_board = ReservationBoard.new()
-	reservation_board.name = "ReservationBoard"
-	box.add_child(reservation_board)
-	var focus_day = int(reservation_conflict.get("day", sim.day)) if sim.phase == "NIGHT" else sim.day
-	reservation_board.populate(sim, focus_day, guide)
-	reservation_board.command_requested.connect(_booking_command)
-
-func _booking_command(action: String, request: Dictionary) -> void:
-	var book = sim.reservations
-	var previous = book.export_state()
-	var result: Dictionary
-	match action:
-		"plan": result = book.plan(sim, request.key, request.day, request.room, request.slot, request.recipe)
-		"contract": result = book.confirm_contract(sim, request.key, request.tables)
-		"cancel": result = book.cancel(sim, request.key)
-		"walk_ins": result = book.set_walk_ins(sim, request.day, request.room, request.slot, request.allowed)
-		_: return
-	if not result.ok:
-		_notice(str(result.error), true)
-		return
-	var error = _save()
-	if not error.is_empty():
-		book.load_state(previous)
-		sim.revision += 1
-		_refresh_all()
-		return
-	modal_frame.show_error("")
-	_refresh_all()
-	if result.get("negotiation", false):
-		reservation_board.negotiation()
-	else:
-		reservation_board.refresh(action != "walk_ins")
+func _show_guest_affinity() -> void:
+	if not sim.guest_affinity_unlocked(): return
+	var box = _new_modal("guest_affinity", "客群", 950)
+	var panel = GuestAffinityPanel.new()
+	box.add_child(panel)
+	panel.populate(sim)
+	panel.menu_requested.connect(_show_menu_page)
+	guide.guest_affinity_opened()
 
 func _show_menu_page() -> void:
 	if sim.phase != "NIGHT": return
@@ -1448,26 +1407,20 @@ func _show_menu_page() -> void:
 	for slot in range(int(sim.attributes.menu_slots)):
 		var row = HBoxContainer.new()
 		box.add_child(row)
-		var name = sim.recipes[sim.menu[slot]].name if slot<sim.menu.size() else "空槽"
-		var locked = slot < sim.menu.size() and not sim.reservations.locked_orders(str(sim.menu[slot])).is_empty()
-		var button = Style.button("%d  ·  %s%s" % [slot + 1, name, "  ·  预约锁定" if locked else "    →  选择"])
-		button.disabled = locked
-		if locked: button.tooltip_text = sim.menu_slot_issue(slot)
+		var title = "%s  ·  %d 金币" % [sim.recipes[sim.menu[slot]].name, int(sim.recipes[sim.menu[slot]].base_value)] if slot < sim.menu.size() else "空槽"
+		var button = Style.button("%d  ·  %s    →  选择" % [slot + 1, title])
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.pressed.connect(_show_collection.bind(slot))
 		row.add_child(button)
 		if slot<sim.menu.size() and sim.menu.size()>1:
 			var remove = Style.button("下架")
-			var issue = sim.menu_slot_issue(slot)
-			remove.disabled = not issue.is_empty()
-			remove.tooltip_text = issue
 			remove.pressed.connect(_remove_menu.bind(slot))
 			row.add_child(remove)
 
 func _show_collection(slot: int) -> void:
 	if sim.phase != "NIGHT": return
 	var box = _new_modal("collection","菜单槽 %d · 选择菜谱" % (slot+1),790)
-	var hint = "散客按喜好点菜，纪念日客可能加点甜点。" if sim.reservations.enabled() else "更换已解锁菜谱免费。菜单多样性会影响客人的随机选菜。"
+	var hint = "更换已解锁菜谱免费。客人会优先选择合预算的偏好菜。" if sim.guest_affinity_unlocked() else "更换已解锁菜谱免费。"
 	box.add_child(Style.text(hint,14,Style.MUTED,true))
 	var scroll = ScrollContainer.new()
 	scroll.custom_minimum_size.y = minf(420,get_viewport_rect().size.y-360)
@@ -1480,13 +1433,11 @@ func _show_collection(slot: int) -> void:
 		var r = sim.recipes[id]
 		var row = HBoxContainer.new()
 		list.add_child(row)
-		var label = Style.text("%s\n%d 基础金币 · %.0f 秒 / 锅 · %d 份" % [r.name,r.base_value,r.cook_seconds,r.batch_yield],14,Style.INK,true)
+		var label = Style.text("%s\n菜单价 %d 金币 · %.0f 秒 / 锅 · %d 份" % [r.name,r.base_value,r.cook_seconds,r.batch_yield],14,Style.INK,true)
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(label)
 		var button = Style.button("已上架" if id in sim.menu else "换入",id not in sim.menu)
-		var issue = sim.menu_slot_issue(slot, str(id))
-		button.disabled = id in sim.menu or not issue.is_empty()
-		button.tooltip_text = issue
+		button.disabled = id in sim.menu
 		button.pressed.connect(_commit_menu.bind(slot,id))
 		row.add_child(button)
 	var back = Style.button("返回菜单")
@@ -1667,7 +1618,6 @@ func _close_modal(restore_focus := true, animate := false) -> void:
 			modal_layer.queue_free()
 		modal_layer = null
 		modal_frame = null
-		reservation_board = null
 		trophy_box = null
 		if world != null:
 			ui.overlay.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_INHERITED
@@ -1739,13 +1689,13 @@ func _show_report(reveal_rewards := false) -> void:
 	var next_day = sim.day + 1
 	var peak = _peak_forecast(next_day) if report.result == "CONTINUE" else ""
 	var notices: Array[String] = []
-	notices.assign(report.get("story_notices", []))
 	if not peak.is_empty():
 		notices.append(peak.replace("\n", "  "))
 	if report.result == "CONTINUE":
-		if sim.reservations.enabled(): notices.append(sim.courtyard_outlook(next_day))
 		for event in sim.major_events_for(next_day):
-			if int(event.from_day) == next_day and not peak.begins_with(str(event.name) + "\n"):
+			if event.has("payout_day"):
+				notices.append("%s · %s" % [event.name, "明日生效" if int(event.payout_day) == next_day else "第 %d 天生效" % int(event.payout_day)])
+			elif int(event.from_day) == next_day and not peak.begins_with(str(event.name) + "\n"):
 				notices.append(str(event.name))
 	panel.populate(report, previous, sim.catalog, notices, guide.report_text(report, peak))
 	if reveal_rewards: panel.reveal_earned_goals()

@@ -2,21 +2,13 @@ extends VBoxContainer
 
 const Style = preload("res://scripts/ui/style.gd")
 const Icon = preload("res://scripts/ui/ui_icon.gd")
-const THEMES = {
-	"food_festival": ["crowd", Color("f1c082")],
-	"thug_visit": ["alert", Color("f2a392")],
-	"group_booking": ["table", Color("a9d6b8")],
-	"food_inspection": ["check", Color("c2d0f4")],
-	"bad_weather": ["clock", Color("a6c7db")],
-	"food_review": ["star", Color("f6d79d")],
-}
-
 signal confirmed
+signal declined
 
-func populate(event: Dictionary, challenge: Dictionary, viewed: bool, guest: Dictionary) -> void:
+func populate(event: Dictionary, challenge: Dictionary, claimed: bool, guest: Dictionary, context: Dictionary) -> void:
 	add_theme_constant_override("separation", 12)
-	var motif = THEMES.get(event.id, ["alert", Style.GOLD])
-	var accent: Color = motif[1]
+	var icon = str(event.notice.get("icon", "alert"))
+	var accent = Color.from_string(str(event.notice.get("accent", "")), Style.GOLD)
 	var spread = HBoxContainer.new()
 	spread.add_theme_constant_override("separation", 13)
 	add_child(spread)
@@ -29,7 +21,11 @@ func populate(event: Dictionary, challenge: Dictionary, viewed: bool, guest: Dic
 	poster.add_child(cover)
 	_add_art(cover, event)
 	var date = "第 %d 天" % int(event.from_day) if event.from_day == event.to_day else "第 %d–%d 天" % [int(event.from_day), int(event.to_day)]
-	Style.readout(cover, "clock", date, "事件生效日期", accent, 14)
+	if event.has("payout_day"):
+		date = "第 %d 天回馈" % int(event.payout_day)
+		if int(context.day) < int(event.payout_day):
+			date += " · 预告 %d/%d" % [int(context.day) - int(event.from_day) + 1, int(event.payout_day) - int(event.from_day)]
+	Style.readout(cover, "clock", date, "活动日程", accent, 14)
 	var story = Style.text(str(event.description), 14, Style.MUTED, true)
 	story.custom_minimum_size.x = 320
 	cover.add_child(story)
@@ -37,11 +33,16 @@ func populate(event: Dictionary, challenge: Dictionary, viewed: bool, guest: Dic
 	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	detail.add_theme_constant_override("separation", 10)
 	spread.add_child(detail)
-	var effects = _section(detail, "营业影响", motif[0], accent)
+	var effects = _section(detail, "营业影响", icon, accent)
 	for line in effect_lines(event, guest):
 		var paragraph = Style.text(line, 15, Style.INK, true)
 		paragraph.custom_minimum_size.x = 365
 		effects.add_child(paragraph)
+	if event.has("payout_day"):
+		var names: PackedStringArray = context.eligible_names
+		var label = "达标客群 · " + ("、".join(names) if not names.is_empty() else "暂无")
+		if int(context.day) < int(event.payout_day): label = "当前" + label
+		effects.add_child(Style.text(label, 14, Style.GREEN, true))
 	if not challenge.is_empty():
 		var goal = _section(detail, "限时任务", "star", Style.GOLD)
 		goal.add_child(Style.text("每天各获 %d 闪星 · 奖励 %s" % [int(challenge.required), reward_text(challenge.reward)], 14, Style.MUTED))
@@ -68,10 +69,19 @@ func populate(event: Dictionary, challenge: Dictionary, viewed: bool, guest: Dic
 			for i in range(int(challenge.required)):
 				pips.add_child(Icon.make("star" if i < earned else "star_outline", tint, 12))
 	var grant = event.notice.get("grant", {})
-	var confirm = Style.button("确定并领取 " + reward_text(grant) if not viewed and not grant.is_empty() else "确定", true)
+	var actions := HBoxContainer.new()
+	add_child(actions)
+	if context.can_decline:
+		var decline = Style.button("不参加")
+		decline.name = "DeclineMajorEvent"
+		decline.tooltip_text = "放弃本次活动及其奖励"
+		decline.pressed.connect(declined.emit)
+		actions.add_child(decline)
+	var confirm = Style.button("确定并领取 " + reward_text(grant) if not claimed and not grant.is_empty() else "确定", true)
 	confirm.name = "ConfirmMajorEvent"
+	confirm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	confirm.pressed.connect(confirmed.emit)
-	add_child(confirm)
+	actions.add_child(confirm)
 	detail.modulate.a = .3
 	detail.create_tween().tween_property(detail, "modulate:a", 1.0, .30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
@@ -88,6 +98,7 @@ func _section(parent: VBoxContainer, title: String, glyph: String, accent: Color
 func _add_art(parent: VBoxContainer, event: Dictionary) -> void:
 	var path = str(event.notice.get("art", ""))
 	if path.is_empty():
+		if not event.has("quality_inspection"): return
 		var banner = InspectionBanner.new()
 		banner.name = "MajorEventArtwork"
 		banner.custom_minimum_size.y = 168
@@ -162,4 +173,7 @@ static func effect_lines(event: Dictionary, guest: Dictionary) -> Array:
 	if event.has("arrival_peak"): lines.append("%s 集中约 %d%% 的计划客流" % [peak_time(event.arrival_peak), roundi(float(event.arrival_peak.share) * 100.0)])
 	if event.has("quality_expectation_add"): lines.append("客人品质要求 +%d 个百分点" % roundi(float(event.quality_expectation_add) * 100.0))
 	if event.has("payment_pct"): lines.append("菜价收益 +%d%%" % roundi(float(event.payment_pct) * 100.0))
+	if event.has("cohort_payment"):
+		var bonus: Dictionary = event.cohort_payment
+		lines.append("第 %d 天开店前，好感超过 %s 的客群，当日付款金币 +%d%%。" % [int(event.payout_day), str(bonus.min_affinity).trim_suffix(".0"), roundi(float(bonus.payment_pct) * 100.0)])
 	return lines

@@ -128,6 +128,8 @@ func run() -> void:
 	await shot("decoration-coverage")
 	scene._move_facility(decoration.id, Vector2i(4, 7))
 	check(scene.sim.Grid.placed(scene.sim.Grid.find(scene.sim.layout, decoration.id)), "展示中的装饰按预览落位")
+	check(scene.world.selected_id.is_empty() and not scene.ui.info_panel.visible, "装饰落位后收起选择与详情")
+	scene._inspect("facility", decoration.id)
 	scene._store_selection()
 	check(scene.sim.stored_facilities("decoration").size() == 1, "场景装饰可收回建造背包")
 	scene.sim.day = 15
@@ -301,6 +303,21 @@ func run() -> void:
 	await modal(scene, "report")
 	await shot("report-details")
 	scene._continue_night()
+	scene.ui.guest_affinity.pressed.emit()
+	await modal(scene, "guest_affinity")
+	var commuters = scene.modal_layer.find_child("GuestCohort_commuters", true, false)
+	var pick := InputEventMouseButton.new()
+	pick.position = commuters.get_global_rect().get_center()
+	pick.button_index = MOUSE_BUTTON_LEFT
+	pick.pressed = true
+	root.push_input(pick)
+	pick.pressed = false
+	root.push_input(pick)
+	await modal(scene, "guest_affinity")
+	check(commuters.button_pressed and scene.modal_layer.find_children("*", "Label", true, false).any(func(label): return "快手面" in label.text), "切换客群时高亮与详情一致")
+	await create_timer(.7).timeout
+	await shot("guest-cohorts")
+	scene._close_modal()
 	for plot in scene.sim.chapter.land_plots:
 		scene.sim.day = plot.unlock_day
 		scene.sim.stars += plot.star_cost
